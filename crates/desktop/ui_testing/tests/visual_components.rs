@@ -1346,7 +1346,7 @@ fn notify_menu_open_en_xa() {
             StageOptions {
                 menu: Some((
                     components::MenuKind::Conversation(domain::test_support::cid("C1")),
-                    (700.0, 80.0),
+                    (500.0, 80.0),
                 )),
                 ..Default::default()
             },
@@ -1454,6 +1454,35 @@ fn conversation_menu_levels() {
         (150.0, 120.0),
         true,
     );
+}
+
+/// The row menu's "Move to": the sections in a second popover.
+#[test]
+fn conversation_menu_move() {
+    for v in Variant::defaults("conversation_menu_move") {
+        let mut h = UiHarness::with_catalogs(v, &[parla::catalog()]).unwrap();
+        let s = scenario::by_name("sidebar_starred").unwrap();
+        let img = stage::capture(
+            &mut h,
+            s,
+            StageOptions {
+                menu: Some((
+                    components::MenuKind::Row(domain::test_support::cid("C4")),
+                    (150.0, 120.0),
+                )),
+                menu_move: true,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert_matches(
+            SUITE,
+            "conversation_menu_move",
+            &v,
+            &img,
+            Tolerance::default(),
+        );
+    }
 }
 
 /// The header's title menu: the name and chevron pressed, the conversation's
@@ -5233,6 +5262,9 @@ fn onboarding_tour() {
     for v in Variant::defaults("onboarding_tour") {
         let mut h = UiHarness::with_catalogs(v, &[parla::catalog()]).unwrap();
         let w = h.open(|window, app| {
+            // Measured like the app, so the ring ends below the "+" tile.
+            let targets = components::tour::TourTargets::default();
+            app.set_global(targets.clone());
             let s = scenario::by_name("rail_and_header").expect("scenario");
             let st = app.new(|cx| stage::Stage::new(&s, StageOptions::default(), window, cx));
             let keys = components::tour::TourKeys {
@@ -5244,7 +5276,8 @@ fn onboarding_tour() {
             let tour = app.new(|cx| {
                 let mut t =
                     components::tour::Tour::new(components::tour::TourLayout::default(), cx)
-                        .with_keys(keys);
+                        .with_keys(keys)
+                        .with_targets(targets, cx);
                 t.next(cx);
                 t
             });
