@@ -93,6 +93,13 @@ pub enum Input {
     /// keeps a marker of its own (`WorkspaceState::popout_marker`), the main
     /// view's stays.
     OpenUnfocused(ConversationId),
+    /// As `OpenUnfocused`, by the host itself and not the user: a pop-out
+    /// restored at launch. Like `Reopen`, it leaves a check whether the
+    /// conversation is gone running.
+    ReopenUnfocused(ConversationId),
+    /// The user opened something of this conversation by hand (a thread
+    /// pop-out): a check whether it is gone is withdrawn, nothing else.
+    Keep(ConversationId),
     /// The pop-out showing this conversation closed: its marker goes and its
     /// window is no longer kept beyond the recent ones.
     CloseUnfocused(ConversationId),
@@ -1010,11 +1017,13 @@ pub fn reduce(state: &mut WorkspaceState, input: Input) -> Vec<Effect> {
             unread::capture_main_marker(state, &c);
             open(state, c, &mut fx)
         }
-        Input::OpenUnfocused(c) => {
+        Input::OpenUnfocused(c) | Input::ReopenUnfocused(c) => {
             state.unfocused.insert(c.clone());
             unread::capture_popout_marker(state, &c);
             open(state, c, &mut fx)
         }
+        // Only `keep_nominated` reads it.
+        Input::Keep(_) => {}
         Input::CloseUnfocused(c) => {
             state.unfocused.remove(&c);
             state.popout_markers.remove(&c);
@@ -1628,7 +1637,8 @@ fn nominate_unlisted(
 
 /// Any sign the user still has a nominated channel withdraws the nomination:
 /// a live event for it, a membership or metadata change, a join or create
-/// result, a message sent to it, the user opening it (not `Input::Reopen`).
+/// result, a message sent to it, the user opening it (not `Input::Reopen` or
+/// `Input::ReopenUnfocused`).
 fn keep_nominated(state: &mut WorkspaceState, input: &Input) {
     if state.gone_candidates.is_empty() {
         return;
@@ -1659,7 +1669,8 @@ fn keep_nominated(state: &mut WorkspaceState, input: &Input) {
         }
         Input::Send { conversation, .. }
         | Input::Open(conversation)
-        | Input::OpenUnfocused(conversation) => touched.push(conversation),
+        | Input::OpenUnfocused(conversation)
+        | Input::Keep(conversation) => touched.push(conversation),
         _ => {}
     }
     for c in touched {

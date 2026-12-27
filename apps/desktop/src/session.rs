@@ -2496,8 +2496,29 @@ impl WorkspaceSession {
     /// Opens `c` for loading and read state without changing the main window's
     /// selection (used by pop-out windows).
     pub fn open_unfocused(&mut self, c: ConversationId, cx: &mut Context<Self>) {
+        self.open_beside(c, Input::OpenUnfocused, cx);
+    }
+
+    /// `open_unfocused` for a pop-out restored at launch: not the user's doing,
+    /// so it does not keep a channel that turns out to be gone.
+    pub(crate) fn reopen_unfocused(&mut self, c: ConversationId, cx: &mut Context<Self>) {
+        self.open_beside(c, Input::ReopenUnfocused, cx);
+    }
+
+    /// The user opened a thread of `c` in its own window: a check whether
+    /// `c` is gone leaves it, as that window closes with it.
+    pub(crate) fn keep_conversation(&mut self, c: ConversationId, cx: &mut Context<Self>) {
+        self.apply(Input::Keep(c), cx);
+    }
+
+    fn open_beside(
+        &mut self,
+        c: ConversationId,
+        input: fn(ConversationId) -> Input,
+        cx: &mut Context<Self>,
+    ) {
         self.persist_opened(&c, cx);
-        self.apply(Input::OpenUnfocused(c), cx);
+        self.apply(input(c), cx);
         self.touch_timeline(cx);
     }
 
@@ -3288,6 +3309,10 @@ impl WorkspaceSession {
             self.drafts.retain(|k, _| &k.conversation != c);
             self.catch_up_from.remove(c);
         }
+        if !dropped.is_empty() {
+            let ws = self.state.workspace.clone();
+            cx.defer(move |cx| crate::popout::close_gone(&ws, &dropped, cx));
+        }
         self.sync_presence_watch(cx);
         if let Some((c, next)) = gone
             && self.selected.as_ref() == Some(&c)
@@ -3692,7 +3717,10 @@ impl WorkspaceSession {
             },
             |s, mut gone, cx| {
                 // Typed or staged while the provider answered.
-                gone.retain(|c| !s.holds_typed_work(c));
+                gone.retain(|c| {
+                    !s.holds_typed_work(c)
+                        && !crate::popout::holds_unsent_content(&s.state.workspace, c, cx)
+                });
                 if !gone.is_empty() {
                     s.apply(Input::ConversationsGone(gone), cx);
                 }
@@ -6137,7 +6165,9 @@ impl WorkspaceSession {
     ) {
         let dir = self.upload_temp_dir();
         let ext = gif_extension(&url);
-        self.run(
+        self.file_making(&c);
+        let lost = c.clone();
+        self.run_or(
             cx,
             async move {
                 let bytes = crate::media::fetch_web_bytes(&url, GIF_UPLOAD_MAX_BYTES).await?;
@@ -6149,24 +6179,28 @@ impl WorkspaceSession {
                 std::fs::write(&path, &bytes).map_err(|_| GifFetchError::Write)?;
                 Ok(path)
             },
-            move |s, result, cx| match result {
-                Ok(path) => {
-                    let then = if send {
-                        crate::files::Adopt::Send { text: None }
-                    } else {
-                        crate::files::Adopt::Stage
-                    };
-                    s.adopt_upload(c, thread, path, name, then, cx)
-                }
-                Err(e) => {
-                    crate::log::warn(match e {
-                        GifFetchError::TooLarge => "gif upload: over the size limit",
-                        GifFetchError::Network => "gif upload: download failed",
-                        GifFetchError::Write => "gif upload: cannot write the temp file",
-                    });
-                    s.file_error(i18n::LocalizedText::new("parla", "gif-upload-failed"), cx);
+            move |s, result, cx| {
+                s.file_made(&c);
+                match result {
+                    Ok(path) => {
+                        let then = if send {
+                            crate::files::Adopt::Send { text: None }
+                        } else {
+                            crate::files::Adopt::Stage
+                        };
+                        s.adopt_upload(c, thread, path, name, then, cx)
+                    }
+                    Err(e) => {
+                        crate::log::warn(match e {
+                            GifFetchError::TooLarge => "gif upload: over the size limit",
+                            GifFetchError::Network => "gif upload: download failed",
+                            GifFetchError::Write => "gif upload: cannot write the temp file",
+                        });
+                        s.file_error(i18n::LocalizedText::new("parla", "gif-upload-failed"), cx);
+                    }
                 }
             },
+            move |s, _| s.file_made(&lost),
         );
     }
 }
