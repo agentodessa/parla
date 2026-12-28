@@ -333,6 +333,32 @@ store refuses a connection or answers with an error; only a file the store says
 is missing is counted and left out of an export
 ([archive format](archive-format.md)).
 
+The bytes of a deleted file go when nothing refers to them any more. The server
+asks the store to delete them after the change is saved and outside the database
+write, so a store that does not answer never holds up other writes; only the
+request that queued the deletion waits (one that deletes a file, or an upload
+that is refused, whose copy goes again). It starts no deletion after 10 seconds and
+waits at most 60 seconds for the last one, 120 seconds with encryption at rest
+(two requests each): about 70 seconds in all, or 130 with encryption. A job
+(`blob_gc`) deletes the rest.
+
+The server stops at the first deletion without an answer and logs it. No answer
+is a timeout, a lost connection, or a `500`, `502`, `503` or `504`: the store may
+still delete the file. The rest stays queued in the database, and the job tries
+again after 30 seconds, then a minute, up to 10 minutes between tries. A file the
+store refuses to delete (`403`, for example) does not stop the others. A restart
+tries at once, and startup waits for it: when files are queued and the store
+stalls, the server starts to answer up to 70 seconds later, or 130 with
+encryption.
+
+While bytes are being deleted, or a deletion of them got no answer, an upload of
+the same bytes fails with `409`. During an outage of the store this can last as
+long as the outage, and the first try after it can still fail. The `409` tells
+someone who already has exactly these bytes that somebody in the organisation
+deleted them a short time ago; it does not say who, or where the file was. An
+import waits for a running deletion, and fails with `409` when an earlier one
+still has no answer.
+
 `storage.backend = postgres` (`storage.postgres_*`) keeps the organisation's
 database in PostgreSQL 15 or newer instead of a SQLite file. It is a storage
 option for one server process: every feature works on it, full-text search
@@ -1052,7 +1078,8 @@ The scheduler runs five classes of job, each in its own loop with its own
 limit on jobs running at once: urgent (call rings, scheduled sends,
 reminders, idle away, poll closes, guest end dates and export schedules; 4), delivery (push, mail, subscription deliveries;
 4), heavy (exports, workflow runs; 2), text (reading uploaded files for
-search; 1) and housekeeping (trimming, retention, unknown kinds; 1). A long
+search; 1) and housekeeping (trimming, retention, deleting the bytes of deleted files again
+after a failure, unknown kinds; 1). A long
 export therefore never delays a call ring or a scheduled send, and a burst of
 uploads never takes a slot from exports or workflow runs. A running job extends its 60-second lease about every 20
 seconds, so a job that takes longer than that is not started twice. Each claim
