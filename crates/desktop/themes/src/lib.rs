@@ -215,8 +215,10 @@ pub fn apply(cx: &mut App, settings: &Settings) -> Option<ThemeWarning> {
         Arc::new(active.with_accent(settings.accent_preset))
     };
     let explicit = explicit_fonts(cx);
+    let substitutes_moved = typography::record_substitutes(cx, active.typography(), settings);
     let resized = sizes::install(cx, active.sizes());
-    let changed = typography::record(cx, active.typography(), explicit) || resized;
+    let changed =
+        typography::record(cx, active.typography(), explicit) || substitutes_moved || resized;
     typography::install(active.typography(), explicit.ui_size);
     motion::install(active.motion());
     // A change of shadows or the ring alone must repaint retained views too.
