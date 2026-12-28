@@ -257,6 +257,8 @@ pub enum Input {
     UserGroupsLoaded(Vec<crate::user_groups::UserGroup>),
     /// The user groups the store held at startup; never written back.
     UserGroupsCached(Vec<crate::user_groups::UserGroup>),
+    /// The workspace's user groups could not be loaded.
+    UserGroupsFailed,
     /// Opens a user group's member list: sets the one slot and asks for the
     /// members (`Effect::FetchUserGroupMembers`).
     ShowUserGroup(Arc<str>),
@@ -716,7 +718,8 @@ pub enum Effect {
     FetchCustomEmoji,
     /// Lists the workspace's app commands; answered with `Input::AppCommandsLoaded`.
     FetchAppCommands,
-    /// Lists the workspace's user groups; answered with `Input::UserGroupsLoaded`.
+    /// Lists the workspace's user groups; answered with
+    /// `Input::UserGroupsLoaded` or `Input::UserGroupsFailed`.
     FetchUserGroups,
     /// Lists one group's members; answered with `Input::UserGroupMembersLoaded`
     /// (`Input::UserGroupMembersFailed` on error).
@@ -832,7 +835,15 @@ pub fn reduce(state: &mut WorkspaceState, input: Input) -> Vec<Effect> {
             conversation,
             messages,
         } => {
-            for c in conversations {
+            for mut c in conversations {
+                // A live post or close newer than this cached row wins over it.
+                if let Some(open) = state
+                    .conversation_pending
+                    .get(&c.id)
+                    .and_then(|p| p.is_open(c.latest.as_ref()))
+                {
+                    c.is_open = open;
+                }
                 state.conversations.entry(c.id.clone()).or_insert(c);
             }
             for m in members {
@@ -1284,8 +1295,12 @@ pub fn reduce(state: &mut WorkspaceState, input: Input) -> Vec<Effect> {
         } => reactions_logic::finished(state, id, emoji, add, result, &mut fx),
         Input::CustomEmojiLoaded(all) => reactions_logic::emoji_loaded(state, all, &mut fx),
         Input::AppCommandsLoaded(all) => crate::app_commands::loaded(state, all, &mut fx),
-        Input::UserGroupsLoaded(all) => crate::user_groups::loaded(state, all, &mut fx),
+        Input::UserGroupsLoaded(all) => {
+            crate::user_groups::loaded(state, all, &mut fx);
+            unread::held_groups(state, &mut fx);
+        }
         Input::UserGroupsCached(all) => crate::user_groups::cached(state, all, &mut fx),
+        Input::UserGroupsFailed => unread::held_groups(state, &mut fx),
         Input::ShowUserGroup(id) => crate::user_groups::show(state, id, &mut fx),
         Input::UserGroupMembersLoaded { id, members } => {
             crate::user_groups::members_loaded(state, &id, members, &mut fx)
@@ -2356,6 +2371,7 @@ fn provider(state: &mut WorkspaceState, e: ProviderEvent, fx: &mut Vec<Effect>) 
                 state.provider_keywords = keywords;
                 fx.push(Effect::Changed(Changed::NotifyPrefs));
             }
+            unread::held_keywords(state, fx);
         }
         ProviderEvent::MessageUpdated(m) => {
             reminders_logic::message_changed(state, &m.id, Some(&m.plain), fx);
