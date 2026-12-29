@@ -12,6 +12,7 @@ use gpui::{
     AnyElement, App, Context, Entity, FocusHandle, Focusable as _, IntoElement as _, Subscription,
 };
 
+use crate::nav_history::NavHistory;
 use crate::root_view::thread_key;
 use crate::session::WorkspaceSession;
 
@@ -51,6 +52,8 @@ pub(crate) struct PaneView {
     /// The pins popover under the header.
     pub(crate) pins: Option<PinsPane>,
     pub(crate) focus: FocusHandle,
+    /// Back and forward in this pane; `clear` keeps it.
+    pub(crate) history: NavHistory,
 }
 
 impl PaneView {
@@ -65,6 +68,7 @@ impl PaneView {
             collection: None,
             pins: None,
             focus: cx.focus_handle(),
+            history: NavHistory::new(),
         }
     }
 
