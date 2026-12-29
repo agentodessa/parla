@@ -24,7 +24,7 @@ use gpui::{
 use jiff::tz::TimeZone;
 use settings::{Clock, WorkspaceKey};
 
-fn m(t: &str, author: &str) -> Message {
+pub(crate) fn m(t: &str, author: &str) -> Message {
     let mut x = msg("C1", t, "hi");
     x.author = Some(uid(author));
     x
@@ -153,8 +153,8 @@ fn clock_format_follows_settings() {
     assert_eq!(format_time(&bad, Clock::H24, &utc, &common::en()), "");
 }
 
-struct Src {
-    state: WorkspaceState,
+pub(crate) struct Src {
+    pub(crate) state: WorkspaceState,
     me: UserId,
     caps: Capabilities,
     loads: Vec<ConversationId>,
@@ -174,10 +174,12 @@ struct Src {
     members_rev: Option<u64>,
     /// What the source reports as its shown revision (`None`: not tracked).
     shown_rev: Option<u64>,
+    /// Messages that arrived by a live event.
+    pub(crate) live: std::collections::HashSet<MessageId>,
 }
 
 impl Src {
-    fn load(&mut self, ms: Vec<Message>, more: bool) {
+    pub(crate) fn load(&mut self, ms: Vec<Message>, more: bool) {
         reduce(
             &mut self.state,
             Input::HistoryLoaded {
@@ -207,6 +209,9 @@ impl TimelineSource for Src {
     }
     fn shown_rev(&self) -> Option<u64> {
         self.shown_rev
+    }
+    fn arrived_live(&self, id: &MessageId) -> bool {
+        self.live.contains(id)
     }
     fn capabilities(&self) -> &Capabilities {
         &self.caps
@@ -271,7 +276,7 @@ impl TimelineSource for Src {
     }
 }
 
-fn n_msgs(n: usize) -> Vec<Message> {
+pub(crate) fn n_msgs(n: usize) -> Vec<Message> {
     (0..n)
         .map(|i| {
             let mut x = m(&format!("{}.000001", 1_000_000 + i * 600), "u2");
@@ -310,7 +315,7 @@ fn setup_in(
 }
 
 /// [`setup_in`] with `prep` instead of a history page.
-fn setup_with(
+pub(crate) fn setup_with(
     cx: &mut TestAppContext,
     caps: Capabilities,
     conversation: Option<domain::Conversation>,
@@ -346,6 +351,7 @@ fn setup_with(
         expired: false,
         members_rev: None,
         shown_rev: None,
+        live: Default::default(),
     };
     if let Some(c) = conversation {
         s.state.conversations.insert(c.id.clone(), c);
@@ -359,7 +365,7 @@ fn setup_with(
     (src, view, vcx)
 }
 
-fn all_caps() -> Capabilities {
+pub(crate) fn all_caps() -> Capabilities {
     Capabilities {
         edit: true,
         delete: true,
@@ -368,7 +374,7 @@ fn all_caps() -> Capabilities {
 }
 
 /// Scrolls the content down by `dy` (towards older messages) with a wheel event.
-fn wheel(vcx: &mut gpui::VisualTestContext, dy: f32) {
+pub(crate) fn wheel(vcx: &mut gpui::VisualTestContext, dy: f32) {
     vcx.simulate_event(ScrollEvent {
         position: point(px(50.0), px(50.0)),
         delta: ScrollDelta::Pixels(point(px(0.0), px(dy))),
@@ -377,7 +383,7 @@ fn wheel(vcx: &mut gpui::VisualTestContext, dy: f32) {
     });
 }
 
-fn scroll_to_top(vcx: &mut gpui::VisualTestContext) {
+pub(crate) fn scroll_to_top(vcx: &mut gpui::VisualTestContext) {
     for _ in 0..40 {
         wheel(vcx, 1_000.0);
     }
@@ -1495,6 +1501,7 @@ fn open_with_marker_at(
         expired: false,
         members_rev: None,
         shown_rev: None,
+        live: Default::default(),
     };
     s.load(ms, more);
     let src = cx.new(|_| s);

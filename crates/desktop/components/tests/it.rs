@@ -123,6 +123,7 @@ mod theme_sizes;
 mod thread_panel;
 mod timeline;
 mod timeline_dividers;
+mod timeline_motion;
 mod toast_stack;
 mod tree_filter;
 mod typing_dots;
