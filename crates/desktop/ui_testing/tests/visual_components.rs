@@ -682,6 +682,7 @@ plain_tests!(
     notify_controls,
     timeline_rich,
     app_controls,
+    app_controls_emoji,
     app_form,
     app_form_choices,
     app_form_blocked,
