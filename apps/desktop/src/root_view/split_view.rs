@@ -325,6 +325,8 @@ impl RootView {
             self.close_quick_switcher(window, cx);
         }
         self.watch_pane(self.tree.focused(), window, cx);
+        // The panel moves into its pane, where nothing slides.
+        self.release_leaving(cx);
         let left = self.shown(cx).chat.as_ref().map(|c| c.timeline.clone());
         let Ok(id) = self.tree.split(axis) else {
             return;
@@ -606,6 +608,7 @@ impl RootView {
         }
         pane.update(cx, |p, cx| {
             p.close_right(cx);
+            p.release_leaving(cx);
             replace_collection(&mut p.collection, &ready.session, &ready.sidebar, None, cx);
         });
     }

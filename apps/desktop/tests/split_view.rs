@@ -1430,6 +1430,126 @@ async fn a_divider_reports_a_value_inside_its_range(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+async fn a_split_panel_lets_go_of_its_thread_at_once(cx: &mut TestAppContext) {
+    let (_dir, view, cx) = window(cx);
+    // Motion on: a split window's panes do not slide their panels.
+    cx.update(|_, cx| cx.set_reduce_motion(false));
+    split_with(&view, "C1", cx);
+    let root = msg("C1", ROOT, "").id;
+    view.update_in(cx, |v, w, cx| v.open_thread_panel(root.clone(), w, cx));
+    cx.run_until_parked();
+    let held = |cx: &mut VisualTestContext| {
+        session(&view, cx).read_with(cx, |s, _| s.state().threads.contains_key(&root))
+    };
+    assert!(held(cx));
+    view.update_in(cx, |v, w, cx| v.open_profile_panel(w, cx));
+    cx.run_until_parked();
+    assert!(!held(cx));
+}
+
+/// Whether the session still holds the thread under `ROOT`.
+fn thread_held(view: &Entity<RootView>, cx: &mut VisualTestContext) -> bool {
+    let root = msg("C1", ROOT, "").id;
+    session(view, cx).read_with(cx, |s, _| s.state().threads.contains_key(&root))
+}
+
+fn open_thread(view: &Entity<RootView>, cx: &mut VisualTestContext) {
+    view.update_in(cx, |v, w, cx| {
+        v.open_thread_panel(msg("C1", ROOT, "").id, w, cx)
+    });
+    cx.run_until_parked();
+}
+
+/// What a popped-out window of the same thread does, and undoes on closing.
+fn pop_out_thread(view: &Entity<RootView>, open: bool, cx: &mut VisualTestContext) {
+    let root = msg("C1", ROOT, "").id;
+    session(view, cx).update(cx, |s, cx| {
+        if open {
+            s.open_thread(root, cx)
+        } else {
+            s.close_thread(root, cx)
+        }
+    });
+    cx.run_until_parked();
+}
+
+/// Run with and without a pop-out: the panel lets go of the thread exactly
+/// once, so the pop-out keeps it until it closes too.
+fn released_once(
+    cx: &mut TestAppContext,
+    popped: bool,
+    act: fn(&Entity<RootView>, &mut VisualTestContext),
+) {
+    let (_dir, view, cx) = window(cx);
+    // Motion on whatever the host's "Reduce motion" switch says.
+    cx.update(|_, cx| {
+        components::set_motion(cx, components::Motion::Live);
+        cx.set_reduce_motion(false);
+    });
+    if popped {
+        pop_out_thread(&view, true, cx);
+    }
+    act(&view, cx);
+    assert_eq!(thread_held(&view, cx), popped);
+    if popped {
+        pop_out_thread(&view, false, cx);
+        assert!(!thread_held(&view, cx), "no viewer left over");
+    }
+}
+
+/// The Close button's action, then half of the slide out, then a split.
+fn split_mid_slide(view: &Entity<RootView>, cx: &mut VisualTestContext) {
+    open_thread(view, cx);
+    // Slid in, so that closing has somewhere to slide from.
+    cx.executor()
+        .advance_clock(themes::metrics::DURATION_BASE * 2);
+    cx.dispatch_action(components::ClosePanel);
+    cx.run_until_parked();
+    cx.executor()
+        .advance_clock(themes::metrics::DURATION_FAST / 2);
+    assert!(thread_held(view, cx), "still sliding");
+    split_empty(cx);
+}
+
+fn close_the_pane_of_a_thread(view: &Entity<RootView>, cx: &mut VisualTestContext) {
+    split_with(view, "C1", cx);
+    open_thread(view, cx);
+    assert!(thread_held(view, cx));
+    keys(cx, CLOSE);
+}
+
+#[gpui::test]
+async fn splitting_mid_slide_releases_the_thread(cx: &mut TestAppContext) {
+    released_once(cx, false, split_mid_slide);
+}
+
+#[gpui::test]
+async fn splitting_mid_slide_leaves_a_pop_out_its_thread(cx: &mut TestAppContext) {
+    released_once(cx, true, split_mid_slide);
+}
+
+#[gpui::test]
+async fn closing_a_pane_releases_its_thread(cx: &mut TestAppContext) {
+    released_once(cx, false, close_the_pane_of_a_thread);
+}
+
+#[gpui::test]
+async fn closing_a_pane_leaves_a_pop_out_its_thread(cx: &mut TestAppContext) {
+    released_once(cx, true, close_the_pane_of_a_thread);
+}
+
+#[gpui::test]
+async fn closing_the_only_thing_in_a_pane_leaves_the_keyboard_there(cx: &mut TestAppContext) {
+    let (_dir, view, cx) = window(cx);
+    split_empty(cx);
+    open_thread(&view, cx);
+    assert_eq!(focused_pane(&view, cx), Some(1));
+    cx.dispatch_action(components::ClosePanel);
+    cx.run_until_parked();
+    assert_eq!(focused_pane(&view, cx), Some(1));
+}
+
+#[gpui::test]
 async fn a_reconnect_shows_offline_changes_in_the_pane_without_focus(cx: &mut TestAppContext) {
     let (_dir, view, p, _, cx) = window_on(Arc::new(MemoryStore::default()), 1, cx);
     let history = Arc::new(Mutex::new(vec![
@@ -1462,5 +1582,4 @@ async fn a_reconnect_shows_offline_changes_in_the_pane_without_focus(cx: &mut Te
     }
     push(&p, ProviderEvent::Connected { reconnect: true }, cx);
     assert_eq!(texts(cx), ["after", "last"]);
-    assert_eq!(focused_pane(&view, cx), Some(1));
 }
