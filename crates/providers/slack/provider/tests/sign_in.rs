@@ -93,7 +93,7 @@ async fn manual_paste_bad_token_shows_error_without_value() {
     let msg = format!("{msg:?}");
     assert!(
         !msg.contains("secret-value") && !msg.contains(COOKIE),
-        "{msg}"
+        "the error shows what was pasted"
     );
     let err = complete_manual(
         &store,
@@ -108,7 +108,7 @@ async fn manual_paste_bad_token_shows_error_without_value() {
         panic!("expected Failed");
     };
     let msg = format!("{msg:?}");
-    assert!(!msg.contains("leak"), "{msg}");
+    assert!(!msg.contains("leak"), "the error shows what was pasted");
     assert!(AccountIndex::load(&accounts).unwrap().accounts().is_empty());
 }
 
@@ -357,7 +357,7 @@ async fn early_session_picker_for_new_workspace_starts_added_refresh_in_backgrou
         .await
         .unwrap()
         .unwrap();
-    assert_eq!(saved.token.expose(), "xoxc-old");
+    assert!(saved.token.expose() == "xoxc-old", "still the old one");
 }
 
 #[tokio::test]
@@ -398,7 +398,7 @@ async fn added_row_refresh_reports_updated_per_team() {
         .await
         .unwrap()
         .unwrap();
-    assert_eq!(saved.token.expose(), TOKEN);
+    assert!(saved.token.expose() == TOKEN, "the new one is stored");
 }
 
 #[tokio::test]
@@ -1042,9 +1042,8 @@ async fn a_refresh_cancelled_while_it_verifies_stores_nothing() {
     answer.send(()).unwrap();
     left_behind_work_ends(&store, 1).await;
 
-    assert_eq!(
-        store.token().await.as_deref(),
-        Some("xoxc-old"),
+    assert!(
+        store.token().await.as_deref() == Some("xoxc-old"),
         "nobody was told about a new sign-in, so none is stored"
     );
     assert_eq!(account_name(&accounts).as_deref(), Some("Old"));
@@ -1063,9 +1062,8 @@ async fn a_refresh_cancelled_while_it_stores_puts_the_old_sign_in_back() {
     gate.release.notify_one();
     left_behind_work_ends(&store, 1).await;
 
-    assert_eq!(
-        store.token().await.as_deref(),
-        Some("xoxc-old"),
+    assert!(
+        store.token().await.as_deref() == Some("xoxc-old"),
         "nobody was told about the new sign-in, so the old one is back"
     );
     assert_eq!(account_name(&accounts).as_deref(), Some("Old"));
@@ -1157,7 +1155,7 @@ async fn a_new_workspace_cancelled_while_it_is_stored_is_removed_again() {
     gate.release.notify_one();
     left_behind_work_ends(&store, 1).await;
 
-    assert_eq!(store.token().await, None, "no sign-in without a report");
+    assert!(store.token().await.is_none(), "no sign-in without a report");
     assert_eq!(account_name(&accounts), None);
 }
 
@@ -1184,7 +1182,10 @@ async fn an_added_workspace_is_reported_with_its_key() {
         }
     }
     assert_eq!(saved, vec![Some(key)]);
-    assert_eq!(store.token().await.as_deref(), Some(TOKEN));
+    assert!(
+        store.token().await.as_deref() == Some(TOKEN),
+        "the new sign-in is stored"
+    );
     assert_eq!(account_name(&accounts).as_deref(), Some("Example"));
 }
 
@@ -1260,9 +1261,8 @@ async fn a_failed_save_keeps_an_old_sign_in_that_cannot_be_read() {
     )
     .await;
 
-    assert_eq!(
-        old.token().await.as_deref(),
-        Some("xoxc-old"),
+    assert!(
+        old.token().await.as_deref() == Some("xoxc-old"),
         "a failed save never deletes the sign-in it could not read"
     );
     assert_eq!(account_name(&accounts).as_deref(), Some("Old"));
@@ -1289,9 +1289,8 @@ async fn a_cancelled_save_keeps_an_old_sign_in_that_cannot_be_read() {
     gate.release.notify_one();
     left_behind_work_ends(&store, 1).await;
 
-    assert_eq!(
-        old.token().await.as_deref(),
-        Some("xoxc-old"),
+    assert!(
+        old.token().await.as_deref() == Some("xoxc-old"),
         "a sign-in that cannot be put back is not replaced"
     );
     assert_eq!(account_name(&accounts).as_deref(), Some("Old"));
@@ -1604,7 +1603,10 @@ async fn a_refresh_replaces_a_damaged_sign_in() {
         step.outcome,
         sign_in::RefreshOutcome::Updated(WorkspaceKey::new("slack", "T0000001"))
     );
-    assert_eq!(old.token().await.as_deref(), Some(TOKEN));
+    assert!(
+        old.token().await.as_deref() == Some(TOKEN),
+        "the new sign-in is stored"
+    );
     assert_eq!(account_name(&accounts).as_deref(), Some("Example"));
 }
 
@@ -1628,7 +1630,7 @@ async fn a_cancelled_replacement_of_a_damaged_sign_in_leaves_none() {
     gate.release.notify_one();
     left_behind_work_ends(&store, 1).await;
 
-    assert_eq!(old.token().await, None);
+    assert!(old.token().await.is_none(), "no sign-in is stored");
     assert_eq!(account_name(&accounts).as_deref(), Some("Old"));
 }
 
@@ -1653,14 +1655,17 @@ async fn paste_over(error: fn() -> AuthError) -> (bool, Option<String>) {
 
 #[tokio::test]
 async fn a_paste_never_overwrites_a_sign_in_the_store_would_not_open() {
-    assert_eq!(paste_over(denied).await, (false, Some("xoxc-old".into())));
+    assert!(
+        paste_over(denied).await == (false, Some("xoxc-old".into())),
+        "the old sign-in stays"
+    );
 }
 
 #[tokio::test]
 async fn a_paste_replaces_a_damaged_sign_in() {
-    assert_eq!(
-        paste_over(|| AuthError::Damaged).await,
-        (true, Some(TOKEN.into()))
+    assert!(
+        paste_over(|| AuthError::Damaged).await == (true, Some(TOKEN.into())),
+        "the new sign-in is stored"
     );
 }
 
@@ -1792,20 +1797,27 @@ async fn replacing_and_removing_a_damaged_sign_in_logs_no_token() {
     shown.push(format!("{error:?}"));
     let error = factory.remove(&ws).await.unwrap_err();
     shown.push(format!("{error} {error:?}"));
-    assert_eq!(keychain.secret().as_deref(), Some(DAMAGED));
+    assert!(
+        keychain.secret().as_deref() == Some(DAMAGED),
+        "a locked store keeps it"
+    );
 
     // Open again, removing deletes it.
     keychain
         .locked
         .store(false, std::sync::atomic::Ordering::SeqCst);
     factory.remove(&ws).await.unwrap();
-    assert_eq!(keychain.secret(), None);
+    assert!(keychain.secret().is_none(), "removed");
 
     log::trace!("the capture works");
     let lines = LOG_LINES.0.lock().unwrap().join("\n");
     assert!(lines.contains("the capture works"));
     for text in [lines, shown.join("\n")] {
-        assert!(!text.contains("xoxc") && !text.contains("xoxd"), "{text}");
+        // The text is not printed: it would hold the token.
+        assert!(
+            !text.contains("xoxc") && !text.contains("xoxd"),
+            "a token was logged or shown"
+        );
     }
 }
 
@@ -1847,4 +1859,63 @@ async fn a_cancelled_pasted_sign_in_keeps_an_old_one_that_cannot_be_read() {
     for flow in [NoList::PastedAgain, NoList::PastedNew] {
         unreadable_is_kept(flow, true).await;
     }
+}
+
+// ---- PAR-509: a cancelled sign-in never undoes a newer one ----
+
+/// Cancels `flow` while its save is held open, signs in to the same workspace
+/// again with `token`, and only then lets the first save go on. The second
+/// sign-in may end before that or wait for the first one: both are fine, as
+/// long as it is the one that stays.
+async fn cancelled_before_a_newer_one(flow: NoList, token: &str) {
+    let s = server(OK).await;
+    let gate = Gate::new();
+    let dir = tempfile::tempdir().unwrap();
+    let accounts = dir.path().join("accounts.json");
+    let store = HeldStore::new(Some(gate.clone()));
+    seed_old(&accounts, &store).await;
+    cancel_window_at(flow, &gate, &s.uri(), &accounts, &store).await;
+
+    let pasted = config(&s.uri()).replace(TOKEN, token);
+    let (progress, mut steps) = futures::channel::mpsc::unbounded();
+    let second = complete_manual(store.as_ref(), &accounts, COOKIE, &pasted, progress);
+    tokio::pin!(second);
+    let early = tokio::time::timeout(std::time::Duration::from_secs(1), &mut second).await;
+    gate.release.notify_one();
+    let found = match early {
+        Ok(found) => found,
+        Err(_) => tokio::time::timeout(std::time::Duration::from_secs(10), &mut second)
+            .await
+            .expect("the second sign-in ends"),
+    }
+    .unwrap();
+    left_behind_work_ends(&store, 1).await;
+
+    assert!(found[0].ready);
+    assert_eq!(
+        sign_in::stop_steps(&mut steps).len(),
+        1,
+        "the app was told about the second sign-in"
+    );
+    assert!(
+        store.token().await.as_deref() == Some(token),
+        "the undo of the cancelled sign-in replaced the newer one"
+    );
+    assert_eq!(account_name(&accounts).as_deref(), Some("Example"));
+}
+
+#[tokio::test]
+async fn a_cancelled_window_sign_in_never_undoes_a_newer_one() {
+    cancelled_before_a_newer_one(NoList::AllAdded, "xoxc-1-2-3-bbbb").await;
+}
+
+#[tokio::test]
+async fn a_cancelled_pasted_sign_in_never_undoes_a_newer_one() {
+    cancelled_before_a_newer_one(NoList::PastedAgain, "xoxc-1-2-3-bbbb").await;
+}
+
+/// Signing in again in the same browser session finds the same token.
+#[tokio::test]
+async fn a_cancelled_sign_in_never_undoes_a_newer_one_with_the_same_token() {
+    cancelled_before_a_newer_one(NoList::PastedAgain, TOKEN).await;
 }
