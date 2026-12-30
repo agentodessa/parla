@@ -732,6 +732,50 @@ fn a_closing_reaction_picker_exposes_no_tabs_or_buttons(cx: &mut TestAppContext)
     assert_eq!(picker_nodes(vcx), before, "leaving");
 }
 
+/// A press outside the reaction picker closes it, picks nothing and gives the
+/// keyboard back to the timeline; a press inside keeps it open.
+#[gpui::test]
+fn a_press_outside_closes_the_reaction_picker(cx: &mut TestAppContext) {
+    use gpui::Focusable as _;
+    let (src, view, vcx) = setup(cx, Capabilities::default());
+    vcx.update(|w, cx| view.update(cx, |t, cx| t.open_picker(id(), w, cx)));
+    vcx.run_until_parked();
+    settle(vcx);
+    let open = |vcx: &mut gpui::VisualTestContext| view.read_with(vcx, |v, _| v.picker().is_some());
+    let picker = vcx.debug_bounds("picker").expect("drawn");
+    let tab = vcx.debug_bounds("picker-category-1").expect("a tab");
+    vcx.simulate_click(tab.center(), gpui::Modifiers::none());
+    vcx.run_until_parked();
+    assert!(open(vcx), "a press inside keeps it");
+    let outside = gpui::point(
+        picker.left() - gpui::px(20.0),
+        picker.top() + gpui::px(20.0),
+    );
+    vcx.simulate_click(outside, gpui::Modifiers::none());
+    vcx.run_until_parked();
+    assert!(!open(vcx), "a press outside closes it");
+    assert!(src.read_with(vcx, |s, _| s.reacts.is_empty()), "no pick");
+    assert!(vcx.update(|w, cx| view.read(cx).focus_handle(cx).is_focused(w)));
+}
+
+/// The message's own add button closes the open picker and does not open it
+/// again in the same press; the next press opens it.
+#[gpui::test]
+fn the_add_reaction_button_toggles_the_picker(cx: &mut TestAppContext) {
+    let (_s, view, vcx) = setup(cx, Capabilities::default());
+    vcx.run_until_parked();
+    settle(vcx);
+    // The add button follows the last pill.
+    let pill = vcx.debug_bounds("reaction-thumbsup").expect("the pill");
+    let add = gpui::point(pill.right() + gpui::px(18.0), pill.center().y);
+    for want in [true, false, true] {
+        vcx.simulate_click(add, gpui::Modifiers::none());
+        vcx.run_until_parked();
+        settle(vcx);
+        assert_eq!(view.read_with(vcx, |v, _| v.picker().is_some()), want);
+    }
+}
+
 /// The picker is drawn inside the timeline, whose Enter opens the selected
 /// message's actions: a focused tab or tone button takes Enter itself.
 #[gpui::test]

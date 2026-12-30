@@ -665,6 +665,9 @@ pub struct Timeline<S: TimelineSource + 'static> {
     code_font: SharedString,
     picker: Option<Entity<EmojiPicker>>,
     picker_target: Option<MessageId>,
+    /// The press that is starting closed the picker from outside: that
+    /// message's own button leaves it closed (`crate::menu_toggle`).
+    picker_just_closed: crate::menu_toggle::JustClosed<MessageId>,
     inline_images: InlineImages,
     /// What the file cards keep (reveals, folds, strips, clips).
     files: MessageFiles,
@@ -946,6 +949,7 @@ impl<S: TimelineSource + 'static> Timeline<S> {
             code_font: crate::live_settings::code_font(cx),
             picker: None,
             picker_target: None,
+            picker_just_closed: Default::default(),
             inline_images: crate::live_settings::display(cx)
                 .map_or(InlineImages::OnClick, |d| d.inline_images),
             files: MessageFiles::new(cx),
@@ -1854,6 +1858,24 @@ impl<S: TimelineSource + 'static> Timeline<S> {
         cx.notify();
     }
 
+    /// What an "add reaction" button does: opens the picker for message `id`,
+    /// or leaves it closed when this press on the button just closed it.
+    fn press_add_reaction(&mut self, id: MessageId, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.picker_just_closed.take(&id) {
+            self.open_picker(id, window, cx);
+        }
+    }
+
+    /// Closes the picker for a press outside it.
+    fn close_picker_by_click(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.picker = None;
+        if let Some(id) = self.picker_target.take() {
+            self.picker_just_closed.closed(id);
+        }
+        window.focus(&self.focus, cx);
+        cx.notify();
+    }
+
     fn toggle_reaction_to(
         &mut self,
         id: MessageId,
@@ -2360,7 +2382,7 @@ impl<S: TimelineSource + 'static> Timeline<S> {
         match action {
             MessageAction::ReplyInThread => self.open_thread(id, cx),
             MessageAction::OpenThreadInSplit => cx.emit(TimelineEvent::OpenThreadInSplit(id)),
-            MessageAction::AddReaction => self.open_picker(id, window, cx),
+            MessageAction::AddReaction => self.press_add_reaction(id, window, cx),
             MessageAction::Save => {
                 let mark = crate::copy_feedback::save_key(&id);
                 self.set_saved(id, true, cx);
@@ -4186,7 +4208,7 @@ impl<S: TimelineSource + 'static> Timeline<S> {
                 pills,
                 cx,
                 Self::toggle_reaction,
-                Some(Self::open_picker),
+                Some(Self::press_add_reaction),
                 Self::reaction_names,
                 motion,
             ));
@@ -5304,6 +5326,7 @@ impl<S: TimelineSource + 'static> Render for Timeline<S> {
             .capture_any_mouse_down(cx.listener(|this, _, _, _| {
                 this.menu_just_closed.clear();
                 this.date_menu_just_closed.clear();
+                this.picker_just_closed.clear();
             }))
             .on_action(cx.listener(Self::open_actions))
             .on_action(cx.listener(Self::edit_message))
@@ -5391,6 +5414,12 @@ impl<S: TimelineSource + 'static> Render for Timeline<S> {
                         .absolute()
                         .bottom(themes::metrics::SPACE_6)
                         .right(themes::metrics::SPACE_6)
+                        // A leaving picker is drawn and nothing else.
+                        .when(!fade.leaving, |d| {
+                            d.on_mouse_down_out(cx.listener(|this, _, window, cx| {
+                                this.close_picker_by_click(window, cx)
+                            }))
+                        })
                         .child(fade.wrap(p)),
                 ))
             })
