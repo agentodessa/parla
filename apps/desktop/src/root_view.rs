@@ -890,7 +890,7 @@ impl RootView {
         })
         .detach();
         if registry.accounts().is_empty() {
-            this.show_sign_in(true, window, cx);
+            this.show_sign_in(this.registry.intro(), window, cx);
             return this;
         }
         this.phase = Phase::Starting;
@@ -1245,7 +1245,7 @@ impl RootView {
                     self.account = None;
                     self.phase = Phase::NoAccounts;
                     if self.sign_in.is_none() {
-                        self.show_sign_in(true, window, cx);
+                        self.show_sign_in(self.registry.intro(), window, cx);
                     }
                 }
             }
@@ -1993,10 +1993,10 @@ impl RootView {
             return;
         }
         if self.ready.is_none() && self.account.is_none() {
-            self.show_sign_in(true, window, cx);
+            self.show_sign_in(self.registry.intro(), window, cx);
             return;
         }
-        self.open_sign_in_window(true, None, cx);
+        self.open_sign_in_window(self.registry.intro(), None, cx);
     }
 
     /// `auth::SignInAgain`: opens the sign-in screen for the expired account,
@@ -2016,7 +2016,7 @@ impl RootView {
             return;
         }
         if self.ready.is_none() && ws.is_none() {
-            self.show_sign_in(true, window, cx);
+            self.show_sign_in(self.registry.intro(), window, cx);
             return;
         }
         self.open_sign_in_window(false, ws, cx);

@@ -28,6 +28,8 @@ pub struct ProviderRegistry {
     /// mobile bridge. Its methods are reachable through `Deref`.
     core: domain::ProviderRegistry,
     sign_ins: Vec<(Option<String>, Rc<dyn SignIn>)>,
+    /// Signing in starts at once, without the Welcome and provider screens.
+    straight_to_sign_in: bool,
 }
 
 impl std::ops::Deref for ProviderRegistry {
@@ -62,6 +64,16 @@ impl ProviderRegistry {
         for catalog in self.catalogs() {
             i18n::gpui::add_catalog(cx, catalog);
         }
+    }
+
+    /// Leaves the Welcome and provider screens, the first sync and the tour out.
+    pub fn skip_intro(&mut self) {
+        self.straight_to_sign_in = true;
+    }
+
+    /// Whether the first sign-in comes behind the Welcome and provider screens.
+    pub fn intro(&self) -> bool {
+        !self.straight_to_sign_in
     }
 
     /// Registers a provider's sign-in screen.
@@ -169,19 +181,14 @@ pub fn registry_in<C: CredentialBackend + native::SecretStore + 'static>(
             creds.clone(),
         )),
     );
-    // The self-hosted server: accounts in their own index, tokens in the same
-    // store as the other providers' secrets.
+    // This build is for one service: nothing to welcome to or choose from.
+    r.skip_intro();
+    // The self-hosted server keeps working for an account that exists, but has
+    // no sign-in screen: accounts in their own index, tokens in the same store
+    // as the other providers' secrets.
     let native_accounts = data_dir.join("native_accounts.json");
     let secrets: Arc<dyn native::SecretStore> = creds;
-    r.add(native::NativeFactory::stored(
-        rt.clone(),
-        native_accounts.clone(),
-        secrets.clone(),
-    ));
-    r.add_sign_in_for(
-        "native",
-        Rc::new(native::NativeSignIn::new(rt, native_accounts, secrets)),
-    );
+    r.add(native::NativeFactory::stored(rt, native_accounts, secrets));
     r
 }
 
@@ -844,7 +851,7 @@ mod registry_tests {
     }
 
     #[tokio::test]
-    async fn the_registry_lists_both_providers_and_one_sign_in_screen() {
+    async fn the_registry_lists_both_providers_and_signs_in_to_slack_at_once() {
         let dir = tempfile::tempdir().unwrap();
         let r = registry_in(
             tokio::runtime::Handle::current(),
@@ -857,17 +864,14 @@ mod registry_tests {
         assert_eq!(r.catalogs().len(), 2);
         assert!(r.accounts().is_empty(), "fresh data directory: no accounts");
 
-        let sign_in = r.sign_in().expect("a sign-in screen");
-        let options = sign_in.options();
+        // Slack is the only one to sign in to, so nothing is asked first.
+        assert_eq!(r.sign_ins().len(), 1);
+        assert!(!r.intro(), "no Welcome or provider screen");
+        let options = r.sign_in().expect("a sign-in screen").options();
         assert!(
-            options
-                .iter()
-                .any(|o| o.id.ends_with(":browser") && o.fields.iter().any(|f| f.id == "address")),
-            "the server option asks for the address: {options:?}"
+            options.iter().all(|o| !o.id.starts_with("0:")),
+            "Slack's own options, not a list of providers: {options:?}"
         );
-        // Slack's own options are still there, under the first position.
-        assert!(options.iter().any(|o| o.id.starts_with("0:")));
-        assert_eq!(options.iter().filter(|o| o.id.starts_with("1:")).count(), 1);
         // A workspace of the native provider is found through its factory.
         let ws = WorkspaceKey::new("native", "w1");
         assert_eq!(r.factory_for(&ws).unwrap().id().0, "native");
