@@ -7821,7 +7821,7 @@ impl RootView {
                             ))
                             .children(focused.then(|| {
                                 let toasts = components::Toasts::dock(window, cx);
-                                self.over_pane_grounds(toasts, window, cx)
+                                over_viewer(self.over_pane_grounds(toasts, window, cx), window, cx)
                             }))
                             .children(offline)
                             .child(composer),
@@ -7961,6 +7961,24 @@ fn nav_entry_valid<'a>(
 
 impl Render for RootView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let content = self.draw(window, cx);
+        crate::media_viewer::with_viewer(content, window, cx)
+    }
+}
+
+/// `toasts`, over a viewer that covers the window: they say how its Download went.
+fn over_viewer(toasts: impl IntoElement, window: &Window, cx: &App) -> gpui::AnyElement {
+    let id = window.window_handle().window_id();
+    if crate::media_viewer::over_window(id, cx).is_some() {
+        gpui::deferred(toasts).into_any_element()
+    } else {
+        toasts.into_any_element()
+    }
+}
+
+impl RootView {
+    /// Everything the window shows but the viewer over it.
+    fn draw(&mut self, window: &mut Window, cx: &mut Context<Self>) -> gpui::AnyElement {
         self.lights.follow(window);
         // Counts frames drawn. A hidden window is not drawn at all (the platform
         // stops its frames), so this stays flat while hidden.
@@ -8402,7 +8420,11 @@ impl Render for RootView {
             // its column instead (`center`).
             .when(!self.composer_shown(cx), |d| {
                 let toasts = components::Toasts::overlay(window, cx);
-                d.child(self.over_pane_grounds(toasts, window, cx))
+                d.child(over_viewer(
+                    self.over_pane_grounds(toasts, window, cx),
+                    window,
+                    cx,
+                ))
             })
             // The incoming ring floats over the top of the main pane.
             .children(

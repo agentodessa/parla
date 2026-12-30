@@ -105,6 +105,211 @@ fn open(cx: &mut TestAppContext, host: Host) -> WindowHandle<MediaViewer> {
     w
 }
 
+/// A chat window as the viewer sees it: it draws what is open over it.
+struct Chat(gpui::FocusHandle);
+
+impl gpui::Render for Chat {
+    fn render(
+        &mut self,
+        window: &mut gpui::Window,
+        cx: &mut gpui::Context<Self>,
+    ) -> impl gpui::IntoElement {
+        use gpui::prelude::*;
+        let chat = gpui::div().size_full().track_focus(&self.0);
+        parla::media_viewer::with_viewer(chat, window, cx)
+    }
+}
+
+/// The viewer over a chat window that had the keyboard, on a decoded picture.
+fn open_over(
+    cx: &mut TestAppContext,
+    host: Host,
+) -> (
+    gpui::Entity<MediaViewer>,
+    gpui::FocusHandle,
+    gpui::VisualTestContext,
+) {
+    cx.update(|cx| {
+        themes::init_default(cx);
+        components::init(cx);
+        let dir = std::env::temp_dir().join(format!("parla-viewer-over-{}", std::process::id()));
+        cx.set_global(::media::ImageCache::new(Arc::new(Pending), dir, 64 << 20));
+    });
+    let w = cx.add_window(|window, cx| {
+        let focus = cx.focus_handle();
+        window.focus(&focus, cx);
+        Chat(focus)
+    });
+    let focus = w.read_with(cx, |c, _| c.0.clone()).unwrap();
+    let items = ["A", "B"].map(|id| ViewerItem {
+        file: image(id),
+        message: msg("C1", "1000.000001", "").id,
+        sender: "Bob".into(),
+        created: None,
+    });
+    cx.update(|cx| {
+        parla::media_viewer::open_over(w.into(), Gallery::new(items.to_vec(), 0), Rc::new(host), cx)
+    });
+    cx.run_until_parked();
+    let id = w.window_id();
+    let viewer = cx
+        .update(|cx| parla::media_viewer::over_window(id, cx))
+        .expect("the viewer is over the window");
+    viewer.update(cx, |v, _| {
+        for id in ["A", "B"] {
+            v.images_mut().insert_ready(
+                &source(&image(id)).unwrap(),
+                ViewerImage::solid(4000, 2000, [40, 90, 160, 255]),
+            );
+        }
+    });
+    let mut vcx = gpui::VisualTestContext::from_window(w.into(), cx);
+    vcx.update(|w, cx| {
+        w.refresh();
+        w.draw(cx).clear(cx);
+    });
+    (viewer, focus, vcx)
+}
+
+fn is_over(vcx: &mut gpui::VisualTestContext) -> bool {
+    vcx.run_until_parked();
+    vcx.update(|w, cx| {
+        parla::media_viewer::over_window(w.window_handle().window_id(), cx).is_some()
+    })
+}
+
+/// A picture opens over the chat window; Esc closes it, not the window, and the
+/// keyboard goes back to where it was.
+#[gpui::test]
+fn a_viewer_over_a_window_closes_on_escape_and_returns_the_focus(cx: &mut TestAppContext) {
+    let (viewer, focus, mut vcx) = open_over(cx, Host::default());
+    assert!(vcx.debug_bounds("media-viewer-over").is_some());
+    assert!(
+        vcx.debug_bounds("media-viewer-position").is_none(),
+        "no footer"
+    );
+    vcx.simulate_keystrokes("right");
+    let shown = viewer.read_with(&vcx, |v, _| {
+        v.gallery().current().unwrap().file.id.0.clone()
+    });
+    assert_eq!(&*shown, "B", "the arrows step");
+    vcx.simulate_keystrokes("escape");
+    assert!(!is_over(&mut vcx));
+    assert!(vcx.update(|w, _| focus.is_focused(w)));
+}
+
+/// A click on the picture switches between whole and actual size, a drag does
+/// not; a click beside it closes the viewer.
+#[gpui::test]
+fn clicks_over_a_window_zoom_the_picture_or_close_it(cx: &mut TestAppContext) {
+    let (viewer, _, mut vcx) = open_over(cx, Host::default());
+    let none = gpui::Modifiers::none();
+    let picture = vcx.debug_bounds("media-viewer-image").expect("drawn");
+    let zoom = |vcx: &gpui::VisualTestContext| viewer.read_with(vcx, |v, _| v.view_state().zoom);
+    vcx.simulate_click(picture.center(), none);
+    assert_eq!(zoom(&vcx), Zoom::Scale(1.0));
+    let to = picture.center() + gpui::point(gpui::px(40.0), gpui::px(0.0));
+    vcx.simulate_mouse_down(picture.center(), gpui::MouseButton::Left, none);
+    vcx.simulate_mouse_move(to, gpui::MouseButton::Left, none);
+    vcx.simulate_mouse_up(to, gpui::MouseButton::Left, none);
+    assert_eq!(zoom(&vcx), Zoom::Scale(1.0), "a drag pans");
+    vcx.simulate_click(picture.center(), none);
+    assert_eq!(zoom(&vcx), Zoom::Fit);
+    assert!(is_over(&mut vcx));
+    let stage = vcx.debug_bounds("media-viewer-stage").expect("drawn");
+    let beside = gpui::point(stage.center().x, stage.bottom() - gpui::px(4.0));
+    vcx.simulate_click(beside, none);
+    assert!(!is_over(&mut vcx));
+}
+
+/// The header has zoom, Download and Close, and nothing of the viewer window's
+/// other tools.
+#[gpui::test]
+fn the_header_over_a_window_is_short(cx: &mut TestAppContext) {
+    let host = Host::default();
+    let (_, _, mut vcx) = open_over(cx, host.clone());
+    for gone in [
+        "media-viewer-percent",
+        "media-viewer-actual-size",
+        "media-viewer-fit",
+        "media-viewer-open-external",
+        "media-viewer-open-in-channel",
+    ] {
+        assert!(vcx.debug_bounds(gone).is_none(), "{gone}");
+    }
+    let none = gpui::Modifiers::none();
+    let download = vcx.debug_bounds("media-viewer-download").expect("Download");
+    vcx.simulate_click(download.center(), none);
+    assert_eq!(*host.calls.borrow(), ["download A"]);
+    let close = vcx.debug_bounds("media-viewer-close").expect("Close");
+    vcx.simulate_click(close.center(), none);
+    assert!(!is_over(&mut vcx));
+}
+
+/// A clip expanded from its card plays on over the chat window: Space pauses,
+/// full screen comes and goes with Esc, and a click beside the player closes it.
+#[gpui::test]
+fn a_clip_plays_on_over_a_window(cx: &mut TestAppContext) {
+    let (_, _, mut vcx) = open_over(cx, Host::default());
+    let dir = tempfile::tempdir().unwrap();
+    let h = handoff(dir.path());
+    let w = vcx.update(|w, _| w.window_handle());
+    let opened = vcx.update(|_, cx| {
+        // As the app does: outside the window's own update.
+        let done = Rc::new(std::cell::Cell::new(false));
+        let d = done.clone();
+        cx.defer(move |cx| {
+            let r = parla::media_viewer::open_clip_over(
+                w,
+                clip_gallery(),
+                h,
+                false,
+                Rc::new(Host::default()),
+                still(),
+                cx,
+            );
+            d.set(r.is_ok());
+        });
+        done
+    });
+    vcx.run_until_parked();
+    assert!(opened.get(), "in place of the picture that was open");
+    let viewer = vcx
+        .update(|w, cx| parla::media_viewer::over_window(w.window_handle().window_id(), cx))
+        .expect("over the window");
+    vcx.update(|w, cx| w.draw(cx).clear(cx));
+    let state = |vcx: &gpui::VisualTestContext| {
+        viewer.read_with(vcx, |v, _| {
+            let c = v.clip().expect("the clip");
+            (c.state().clone(), c.position_ms())
+        })
+    };
+    assert_eq!(state(&vcx), (components::clip::ClipState::Playing, 12_000));
+    vcx.simulate_keystrokes("space");
+    assert_eq!(state(&vcx).0, components::clip::ClipState::Paused);
+
+    let none = gpui::Modifiers::none();
+    let full = vcx.debug_bounds("clip-fullscreen").expect("full screen");
+    vcx.simulate_click(full.center(), none);
+    vcx.update(|w, cx| w.draw(cx).clear(cx));
+    assert!(vcx.update(|w, _| w.is_fullscreen()));
+    assert!(
+        vcx.debug_bounds("media-viewer-header").is_none(),
+        "only the video"
+    );
+    vcx.simulate_keystrokes("escape");
+    assert!(!vcx.update(|w, _| w.is_fullscreen()));
+    assert!(is_over(&mut vcx), "Esc left full screen only");
+
+    vcx.update(|w, cx| w.draw(cx).clear(cx));
+    let player = vcx.debug_bounds("media-viewer-clip").expect("player");
+    let stage = vcx.debug_bounds("media-viewer-stage").expect("stage");
+    let beside = gpui::point(player.center().x, stage.bottom() - gpui::px(3.0));
+    assert!(!player.contains(&beside));
+    vcx.simulate_click(beside, none);
+    assert!(!is_over(&mut vcx));
+}
+
 fn current(cx: &mut TestAppContext, w: WindowHandle<MediaViewer>) -> String {
     w.read_with(cx, |v, _| {
         v.gallery().current().unwrap().file.id.0.to_string()

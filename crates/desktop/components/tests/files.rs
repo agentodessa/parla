@@ -620,6 +620,30 @@ fn play_inline_swaps_the_row_for_the_player(cx: &mut TestAppContext) {
     assert_eq!(ids(&downloads), ["F1"], "playing is not a download");
 }
 
+/// With pictures always inline an uploaded video shows its player at once,
+/// under its name; Download stays.
+#[gpui::test]
+fn always_inline_shows_an_uploaded_video_as_the_player(cx: &mut TestAppContext) {
+    let (view, downloads, mut vcx) = timeline_view(cx, vec![video(true)]);
+    view.update(&mut vcx, |t, cx| {
+        t.set_inline_images(settings::InlineImages::Always, cx)
+    });
+    vcx.run_until_parked();
+    vcx.update(|w, cx| w.draw(cx).clear(cx));
+    assert!(vcx.debug_bounds("file-play-inline-F1").is_none(), "no row");
+    assert!(vcx.debug_bounds("clip-poster-play").is_some(), "the player");
+    let caption = vcx
+        .debug_bounds("file-video-caption-F1")
+        .expect("the name line");
+    let card = vcx.debug_bounds("file-card-F1").expect("the player card");
+    assert!(
+        caption.bottom() <= card.top(),
+        "the name is over the player"
+    );
+    click(&mut vcx, "file-download-F1");
+    assert_eq!(ids(&downloads), ["F1"]);
+}
+
 /// A recorded clip keeps the player.
 #[gpui::test]
 fn a_recorded_clip_shows_the_player(cx: &mut TestAppContext) {
@@ -762,6 +786,26 @@ fn a_small_phone_thumbnail_preview_fills_the_card_at_scale_1(cx: &mut TestAppCon
 #[gpui::test]
 fn a_very_tall_picture_preview_fills_the_card_at_scale_2(cx: &mut TestAppContext) {
     assert_fills(cx, 1000, 5000, 2.0);
+}
+
+/// A portrait picture whose shape the provider told shows whole, in a square
+/// box, instead of losing its bottom.
+#[gpui::test]
+fn a_tall_picture_of_known_shape_shows_whole(cx: &mut TestAppContext) {
+    let mut f = file(FileKind::Image);
+    f.thumbs = Arc::from([Rendition {
+        url: url("https://files.example/tall.png"),
+        width: 1080,
+        height: 2340,
+    }]);
+    assert!(matches!(
+        components::files::card(&f, InlineImages::Always, false),
+        Card::Image { tall: true, .. }
+    ));
+    let (card, filled) = drawn_preview(cx, f, 1080, 2340, 2.0);
+    assert_eq!(filled, None, "not cut to the card's width");
+    let side = themes::metrics::LAYOUT_MEDIA_WIDTH;
+    assert!(card.size.height > side, "as high as the box: {card:?}");
 }
 
 #[gpui::test]

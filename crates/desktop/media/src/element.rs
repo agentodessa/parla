@@ -28,6 +28,8 @@ pub struct MediaImage {
     cover: bool,
     /// Fill the width of `max`, at most this high (`MediaImage::fill_width`).
     fill: Option<f32>,
+    /// Never wider than the parent (`MediaImage::within_parent`).
+    within: bool,
     /// `None` follows `gifs.autoplay_in_messages`.
     autoplay: Option<GifAutoplay>,
     /// Paint strength, for a dimmed (pending) row. An image ignores the text
@@ -47,6 +49,7 @@ impl MediaImage {
             fixed: false,
             cover: false,
             fill: None,
+            within: false,
             autoplay: None,
             strength: 1.0,
         }
@@ -77,6 +80,13 @@ impl MediaImage {
     /// wide is not stretched; it fits inside the box instead.
     pub fn fill_width(mut self, max_h: f32) -> Self {
         self.fill = Some(max_h);
+        self
+    }
+
+    /// In a parent narrower than the picture, shrink it whole to that width
+    /// instead of running over the edge.
+    pub fn within_parent(mut self) -> Self {
+        self.within = true;
         self
     }
 
@@ -207,12 +217,14 @@ impl RenderOnce for MediaImage {
                     None => img(image)
                         .w(px(w))
                         .h(px(h))
+                        .when(self.within, |i| i.max_w_full())
                         .when(cover, |i| i.object_fit(gpui::ObjectFit::Cover))
                         .when(self.strength < 1.0, |i| i.opacity(self.strength))
                         .into_any_element(),
                     Some(anim) => animation_canvas(anim, mode, (iw, ih), cover)
                         .w(px(w))
                         .h(px(h))
+                        .when(self.within, |c| c.max_w_full())
                         .when(self.strength < 1.0, |c| c.opacity(self.strength))
                         .into_any_element(),
                 }

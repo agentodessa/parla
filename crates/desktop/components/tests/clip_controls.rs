@@ -591,13 +591,17 @@ fn the_transcript_lists_the_cues_and_a_click_seeks(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-fn a_video_clip_offers_the_viewer_and_full_screen_after_speed(cx: &mut TestAppContext) {
+fn a_video_clip_offers_one_button_to_enlarge_after_speed(cx: &mut TestAppContext) {
     let s = setup(cx, Answer::Captions, true);
     let card = s.vcx.debug_bounds("file-card-V1").expect("player drawn");
     let mut b = |sel: &'static str| s.vcx.debug_bounds(sel).unwrap_or_else(|| panic!("{sel}"));
-    let (speed, viewer, full) = (b("clip-speed"), b("clip-open-viewer"), b("clip-fullscreen"));
-    assert!(speed.right() <= viewer.left() && viewer.right() <= full.left());
-    assert!(full.right() <= card.right(), "inside the player");
+    let (speed, viewer) = (b("clip-speed"), b("clip-open-viewer"));
+    assert!(speed.right() <= viewer.left());
+    assert!(viewer.right() <= card.right(), "inside the player");
+    assert!(
+        s.vcx.debug_bounds("clip-fullscreen").is_none(),
+        "full screen is the viewer's"
+    );
     assert_eq!(viewer.size.height, themes::metrics::LAYOUT_ICON_TILE);
     assert!(
         s.vcx.debug_bounds("clip-pip").is_none(),
@@ -699,14 +703,13 @@ fn open_in_viewer_hands_the_clip_over_at_its_position(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-fn full_screen_on_the_card_opens_the_viewer_full_screen(cx: &mut TestAppContext) {
+fn a_paused_clip_opens_in_the_viewer_paused(cx: &mut TestAppContext) {
     let s = setup(cx, Answer::Captions, true);
     click(s.vcx, "clip-play-pause");
-    click(s.vcx, "clip-fullscreen");
+    click(s.vcx, "clip-open-viewer");
     assert_eq!(
         s.opened.borrow().clone(),
-        vec![("V1".to_string(), 0, false, true)],
-        "paused, and full screen"
+        vec![("V1".to_string(), 0, false, false)]
     );
 }
 

@@ -1005,30 +1005,45 @@ pub(crate) trait FileHost: Sized + 'static {
             if !self.files().videos_inline.contains(&f.id)
                 && let Some(row) = files::video_row(f)
             {
-                let (play_this, play_file, play_msg) =
-                    (cx.entity(), f.clone(), id_for_pills.clone());
                 let (dl_this, dl_file) = (cx.entity(), f.clone());
-                cards = cards.child(files::render_video_row(
-                    &row,
-                    &theme,
-                    &l,
-                    ("file-card", row_key.wrapping_mul(64).wrapping_add(fi)),
-                    &f.id.0.clone().into(),
-                    move |_, cx| {
-                        play_this.update(cx, |t, cx| {
-                            t.play_inline(play_file.clone(), play_msg.clone(), cx)
-                        })
-                    },
-                    move |_, cx| {
-                        dl_this.update(cx, |t, cx| {
-                            let f = dl_file.clone();
-                            t.file_session()
-                                .clone()
-                                .update(cx, |s, cx| s.download(&f, cx))
-                        })
-                    },
-                ));
-                continue;
+                let on_download = move |_: &mut Window, cx: &mut App| {
+                    dl_this.update(cx, |t, cx| {
+                        let f = dl_file.clone();
+                        t.file_session()
+                            .clone()
+                            .update(cx, |s, cx| s.download(&f, cx))
+                    })
+                };
+                let file_key = row_key.wrapping_mul(64).wrapping_add(fi);
+                if self.effective_inline() == InlineImages::Always {
+                    // Pictures show without a click, so the video's player
+                    // does too: its card is drawn below, under this line.
+                    cards = cards.child(files::render_video_caption(
+                        &row,
+                        &theme,
+                        &l,
+                        ("file-video-caption", file_key),
+                        &f.id.0.clone().into(),
+                        on_download,
+                    ));
+                } else {
+                    let (play_this, play_file, play_msg) =
+                        (cx.entity(), f.clone(), id_for_pills.clone());
+                    cards = cards.child(files::render_video_row(
+                        &row,
+                        &theme,
+                        &l,
+                        ("file-card", file_key),
+                        &f.id.0.clone().into(),
+                        move |_, cx| {
+                            play_this.update(cx, |t, cx| {
+                                t.play_inline(play_file.clone(), play_msg.clone(), cx)
+                            })
+                        },
+                        on_download,
+                    ));
+                    continue;
+                }
             }
             let expanded = self.files().snippets_expanded.contains(&f.id);
             let c = match self.snippet_card(f, expanded) {

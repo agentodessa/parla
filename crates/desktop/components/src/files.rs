@@ -27,6 +27,8 @@ pub enum Card {
         src: ImageRef,
         name: String,
         size: u64,
+        /// Taller than the preview's box: shown whole and narrower, not cut.
+        tall: bool,
     },
     /// Image held back until clicked (`inline_images = on_click`).
     ImagePlaceholder {
@@ -98,6 +100,17 @@ pub fn inline_source(f: &FileRef) -> Option<ImageRef> {
         .map(|r| ImageRef::Provider(r.url.clone()))
 }
 
+/// Whether the picture, as wide as the preview's box, would be higher than
+/// it. The provider's thumbnail gives the shape; unknown counts as no.
+fn is_tall(f: &FileRef) -> bool {
+    use themes::metrics::{LAYOUT_MEDIA_HEIGHT, LAYOUT_MEDIA_WIDTH};
+    f.best_thumb(preview_w()).is_some_and(|r| {
+        r.width > 0
+            && r.height as f32 / r.width as f32
+                > LAYOUT_MEDIA_HEIGHT.as_f32() / LAYOUT_MEDIA_WIDTH.as_f32()
+    })
+}
+
 /// Builds the card of `f`. `revealed` is true once the user clicked a held-back image.
 pub fn card(f: &FileRef, inline: InlineImages, revealed: bool) -> Card {
     card_with(f, inline, revealed, false)
@@ -132,8 +145,18 @@ pub fn card_with(f: &FileRef, inline: InlineImages, revealed: bool, expanded: bo
     }
     match f.kind {
         FileKind::Image => match (inline_source(f), inline) {
-            (Some(src), InlineImages::Always) => Card::Image { src, name, size },
-            (Some(src), InlineImages::OnClick) if revealed => Card::Image { src, name, size },
+            (Some(src), InlineImages::Always) => Card::Image {
+                src,
+                name,
+                size,
+                tall: is_tall(f),
+            },
+            (Some(src), InlineImages::OnClick) if revealed => Card::Image {
+                src,
+                name,
+                size,
+                tall: is_tall(f),
+            },
             (Some(_), InlineImages::OnClick) => Card::ImagePlaceholder { name, size },
             _ => Card::Plain { name, size },
         },
@@ -341,9 +364,8 @@ pub fn render_video_row(
     use themes::metrics::*;
     let colors = theme.colors();
     let tokens = themes::parla_tokens(theme);
-    let download_label: SharedString = t!(l, "file-download").into_owned().into();
     let play_label: SharedString = t!(l, "file-play-inline").into_owned().into();
-    let (fid_play, fid_dl) = (file_id.clone(), file_id.clone());
+    let fid_play = file_id.clone();
     let thumb = div()
         .relative()
         .flex()
@@ -420,22 +442,71 @@ pub fn render_video_row(
             .role(gpui::Role::Button)
             .aria_label(play_label),
         )
+        .child(download_button(file_id, l, colors, on_download))
+}
+
+/// The small Download button of a file, selected as `file-download-<file id>`.
+fn download_button(
+    file_id: &SharedString,
+    l: &Localizer,
+    colors: &themes::ThemeColors,
+    on_download: impl Fn(&mut gpui::Window, &mut gpui::App) + 'static,
+) -> Stateful<gpui::Div> {
+    let label: SharedString = t!(l, "file-download").into_owned().into();
+    let id = file_id.clone();
+    crate::controls::icon_button_sized(
+        "file-download",
+        crate::icon::IconName::Download,
+        label.clone(),
+        crate::controls::IconButtonSize::Small,
+        colors,
+        move |w, cx| {
+            cx.stop_propagation();
+            on_download(w, cx);
+        },
+    )
+    .debug_selector(move || format!("file-download-{id}"))
+    .role(gpui::Role::Button)
+    .aria_label(label)
+}
+
+/// The line over an uploaded video whose player shows in the message (pictures
+/// are `always` inline): its name, size and Download.
+pub fn render_video_caption(
+    row: &VideoRow,
+    theme: &Theme,
+    l: &Localizer,
+    id: impl Into<gpui::ElementId>,
+    file_id: &SharedString,
+    on_download: impl Fn(&mut gpui::Window, &mut gpui::App) + 'static,
+) -> Stateful<gpui::Div> {
+    use themes::metrics::*;
+    let sel = file_id.clone();
+    div()
+        .id(id)
+        .debug_selector(move || format!("file-video-caption-{sel}"))
+        .flex()
+        .items_center()
+        .gap(SPACE_4)
+        .pt(SPACE_2)
+        .w(LAYOUT_CLIP_WIDTH)
+        .max_w_full()
+        .text_size(font_size_xs())
         .child(
-            crate::controls::icon_button_sized(
-                "file-download",
-                crate::icon::IconName::Download,
-                download_label.clone(),
-                crate::controls::IconButtonSize::Small,
-                colors,
-                move |w, cx| {
-                    cx.stop_propagation();
-                    on_download(w, cx);
-                },
-            )
-            .debug_selector(move || format!("file-download-{fid_dl}"))
-            .role(gpui::Role::Button)
-            .aria_label(download_label),
+            div()
+                .min_w_0()
+                .truncate()
+                .font_weight(font_weight_semibold())
+                .text_color(theme.colors().text_muted)
+                .child(row.name.clone()),
         )
+        .child(
+            div()
+                .flex_none()
+                .text_color(themes::parla_tokens(theme).text_subtle)
+                .child(video_row_meta(row, l)),
+        )
+        .child(download_button(file_id, l, theme.colors(), on_download))
 }
 
 /// The tile, name and control row of a card: the media width, less in a narrow
@@ -546,6 +617,20 @@ pub fn render_card(
         Card::Tombstone => shell
             .text_color(colors.text_muted)
             .child(t!(l, "file-deleted").into_owned()),
+        // A phone screenshot or a portrait photo fits a square box whole.
+        Card::Image {
+            src,
+            name,
+            tall: true,
+            ..
+        } => {
+            let side = themes::metrics::LAYOUT_MEDIA_WIDTH.as_f32();
+            shell.child(
+                MediaImage::new(src.clone(), name.as_str())
+                    .max_size(side, side)
+                    .within_parent(),
+            )
+        }
         Card::Image { src, name, .. } => shell.child(preview(src, name)),
         Card::ImagePlaceholder { name, size } => shell.child(download_row(name, *size)).child(
             div()

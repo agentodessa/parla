@@ -42,15 +42,15 @@ as before.
 
 ## Open a file
 
-Click an image to open it in the media viewer. The viewer shows the file name,
-who sent it, when and its size.
+Click an image to open it over the conversation: who sent it, when and the file
+name at the top left, zoom, **Download** and **Close** at the top right.
 
-- Use **Previous** and **Next**, the Left and Right arrow keys, or the
-  thumbnails to step through the loaded images of the conversation.
-- Zoom with `+` and `-`, use `0` for actual size and `F` to fit the window.
-  Drag or scroll to pan when the image is larger than the window.
-- **Copy image**, **Download**, **Open in default app** and **Open in channel**
-  are in the toolbar. Escape closes the viewer.
+- Use the Left and Right arrow keys, or the arrows beside the image, to step
+  through the loaded images of the conversation.
+- Click the image to switch between the whole image and its actual size, or zoom
+  with `+` and `-`. Drag or scroll to pan when it is larger than the window.
+- `cmd-c` (`ctrl-c` on Linux and Windows) copies the image.
+- Escape, or a click beside the image, closes it.
 
 ### PDF files
 
@@ -125,6 +125,8 @@ lines, and **Download** saves the whole file.
 A video someone uploaded (not a clip recorded in the app) shows as one row:
 its poster with the length, then the size, type and resolution, **Play inline**
 and Download. **Play inline** swaps the row for the player below and starts it.
+With **Inline images** set to **Always**, the player shows at once instead of
+the row, with the name, size and Download over it.
 
 On macOS, **Play** downloads the clip into the cache and plays it with the
 system decoder. Parla never starts a clip by itself. Click the card again to
@@ -136,13 +138,12 @@ them, and a speed menu (0.75x to 2x). Captions show over the picture, and a **Tr
 Space plays or pauses, Left and Right move 5 seconds, and `m` mutes. A clip
 pauses when it scrolls out of view or the window loses focus.
 
-A video clip also has **Open in viewer** and **Full screen** at the end of its
-controls. **Open in viewer** plays the clip on, from the same point, in the
-media viewer: larger, with the same controls. **Full screen** opens it there
-and makes the viewer window full screen; its own **Full screen** button toggles
-it, and Escape leaves full screen before it closes the viewer. The card goes back
-to its poster while the viewer plays the clip; if the viewer cannot open, the clip keeps playing in the card. Audio clips have neither
-button. Picture in picture is not available yet.
+A video clip also has **Open in viewer** at the end of its controls. It plays the
+clip on, from the same point, over the conversation: larger, with the same
+controls and a **Full screen** button. Escape leaves full screen first, then
+closes the video; so does a click beside it. The card goes back to its poster
+while the clip plays there; if it cannot open, the clip keeps playing in the
+card. Audio clips have no such button. Picture in picture is not available yet.
 
 On Windows and Linux, and on macOS when playback is not possible, the card shows
 the poster and **Open in browser**.

@@ -1,3 +1,9 @@
+//! The media viewer. A clicked image or PDF opens over the window it was
+//! clicked in ([`over_window`]): who sent it, zoom, Download and Close on a
+//! dark ground; Esc or a click beside the picture closes it. A video clip
+//! expanded from its card plays on there. Anything opened while no chat window
+//! is in front gets a window of its own:
+//!
 //! The media viewer window: an image from
 //! a conversation, fit to the window, with zoom, pan, previous and next across
 //! the images of the conversation's loaded window, Copy, Download, Open in the
@@ -15,6 +21,7 @@
 
 mod pdf;
 
+use std::collections::HashMap;
 use std::rc::Rc;
 
 pub use pdf::PdfFailure;
@@ -23,14 +30,15 @@ use ::media::{ViewerCache, ViewerState, clipboard_image};
 use components::clip::{ClipControl, ClipController, ClipHandoff, ClipKey, PlayerFactory};
 use components::controls::{ButtonKind, button_frame, icon_button, on_activate_app};
 use components::media_viewer::{
-    Gallery, ViewState, ViewerItem, ZOOM_IN_ICON, ZOOM_OUT_ICON, source,
+    Gallery, ViewState, ViewerItem, ZOOM_IN_ICON, ZOOM_OUT_ICON, Zoom, source,
 };
 use components::{Icon, IconName};
 use domain::{FileKind, FileRef, MessageId};
 use gpui::{
-    AnyElement, App, AppContext as _, Bounds, BoxShadow, Context, FocusHandle, Global, IntoElement,
-    KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent, Pixels, Point, Render, ScrollEvent,
-    SharedString, Subscription, Window, WindowHandle, div, img, prelude::*, px, size,
+    AnyElement, AnyWindowHandle, App, AppContext as _, Bounds, BoxShadow, Context, FocusHandle,
+    Global, IntoElement, KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
+    Pixels, Point, Render, ScrollEvent, SharedString, Subscription, Window, WindowHandle, WindowId,
+    div, img, prelude::*, px, size,
 };
 use themes::metrics as m;
 use themes::{ActiveTheme as _, ParlaTokens, ThemeColors};
@@ -52,6 +60,10 @@ pub trait ViewerHost {
     fn open_external(&self, file: &FileRef, cx: &mut App);
     /// Shows `message` in the main window.
     fn open_in_channel(&self, _message: &MessageId, _cx: &mut App) {}
+    /// The picture of who sent `message`, when they have one.
+    fn sender_picture(&self, _message: &MessageId, _cx: &App) -> Option<domain::ImageRef> {
+        None
+    }
     /// Watches the workspace so the viewer drops files whose message was
     /// deleted ([`MediaViewer::prune`]).
     fn watch(&self, _window: &mut Window, _cx: &mut Context<MediaViewer>) -> Option<Subscription> {
@@ -88,6 +100,23 @@ impl ViewerHost for gpui::WeakEntity<crate::session::WorkspaceSession> {
         if self.update(cx, |s, cx| s.jump_to(id, cx)).is_ok() {
             cx.activate(true);
         }
+    }
+
+    fn sender_picture(&self, message: &MessageId, cx: &App) -> Option<domain::ImageRef> {
+        let session = self.upgrade()?;
+        let state = &session.read(cx).state;
+        let window = state.windows.get(&message.conversation)?;
+        let author = window
+            .messages()
+            .iter()
+            .find(|m| m.id == *message)?
+            .author
+            .as_ref()?;
+        state
+            .members
+            .get(author)?
+            .avatar_for(m::LAYOUT_MSG_AVATAR.as_f32())
+            .cloned()
     }
 
     fn workspace(&self, cx: &App) -> Option<settings::WorkspaceKey> {
@@ -136,7 +165,19 @@ pub struct MediaViewer {
     copy_key: gpui::SharedString,
     watch: Option<Subscription>,
     pdf: Option<pdf::PdfView>,
+    /// Drawn over a chat window ([`over_window`]), not in a window of its own.
+    over: bool,
+    /// Over a window: the clip fills it full screen, and whether the window was
+    /// made full screen for that.
+    full: bool,
+    entered_full: bool,
+    /// Where the press under way began, over a window: one that does not move
+    /// is a click on the picture (zoom) or beside it (close).
+    pressed: Option<Point<Pixels>>,
 }
+
+/// A press that moves no further than this is a click, not a drag.
+const CLICK_SLOP: f32 = 4.0;
 
 fn cache(v: &mut MediaViewer) -> &mut ViewerCache {
     &mut v.images
@@ -171,11 +212,78 @@ impl MediaViewer {
             copy_key: Default::default(),
             watch: None,
             pdf: None,
+            over: false,
+            full: false,
+            entered_full: false,
+            pressed: None,
         };
         v.copy_key = v.shown_key(cx);
         cx.on_release(|v, cx| v.close_pdf(cx)).detach();
         v.load(cx);
         v
+    }
+
+    /// Makes this the viewer drawn over a chat window.
+    fn over_a_window(mut self) -> Self {
+        self.over = true;
+        self
+    }
+
+    /// Closes the viewer: its layer over a chat window, or its own window.
+    fn close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.over {
+            if self.is_full(window) {
+                self.toggle_full_screen(window, cx);
+            }
+            close_over(window.window_handle().window_id(), cx);
+        } else {
+            window.remove_window();
+        }
+    }
+
+    /// Height of the footer; a viewer over a window has none.
+    fn footer_height(&self) -> Pixels {
+        if self.over {
+            m::SPACE_0
+        } else {
+            m::LAYOUT_MEDIA_VIEWER_FOOTER
+        }
+    }
+
+    /// A click on the stage of a viewer over a window: on the picture it
+    /// switches between the whole picture and its actual size, beside it it
+    /// closes the viewer. A clip's player takes its own clicks.
+    fn stage_click(&mut self, at: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
+        if self.pdf_ready() || self.is_full(window) {
+            return;
+        }
+        if self.clip.is_some() {
+            let (w, h) = self.player_size(window);
+            let view = pair(window.viewport_size());
+            let top = header_height().as_f32();
+            let dx = at.x.as_f32() - view.0 / 2.0;
+            let dy = at.y.as_f32() - (top + (view.1 - top) / 2.0);
+            if dx.abs() > w / 2.0 || dy.abs() > h / 2.0 {
+                self.close(window, cx);
+            }
+            return;
+        }
+        let on_picture = self.natural().is_some_and(|n| {
+            let ((w, h), (x, y)) = self.view.layout(n, self.stage(window));
+            let (ix, iy) = Self::stage_inset();
+            let (px, py) = (
+                at.x.as_f32() - ix - x,
+                (at.y - header_height()).as_f32() - iy - y,
+            );
+            (0.0..=w).contains(&px) && (0.0..=h).contains(&py)
+        });
+        if !on_picture {
+            self.close(window, cx);
+        } else if self.view.zoom == Zoom::Fit {
+            self.actual_size(window, cx);
+        } else {
+            self.fit(cx);
+        }
     }
 
     /// Starts watching the host's workspace for deleted messages.
@@ -247,7 +355,7 @@ impl MediaViewer {
             return;
         }
         if self.gallery.is_empty() {
-            window.remove_window();
+            self.close(window, cx);
             return;
         }
         self.shown_changed(cx);
@@ -292,10 +400,49 @@ impl MediaViewer {
         self.clip.as_ref()
     }
 
-    /// Enters or leaves full screen.
+    /// Whether the clip fills a full screen window. A chat window can be full
+    /// screen on its own; then the clip fills it only when asked.
+    fn is_full(&self, window: &Window) -> bool {
+        window.is_fullscreen() && (!self.over || self.full)
+    }
+
+    /// Enters or leaves full screen. A chat window goes back to what it was.
     pub fn toggle_full_screen(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        window.toggle_fullscreen();
+        if !self.over {
+            window.toggle_fullscreen();
+        } else if self.is_full(window) {
+            self.full = false;
+            if std::mem::take(&mut self.entered_full) {
+                window.toggle_fullscreen();
+            }
+        } else {
+            self.full = true;
+            self.entered_full = !window.is_fullscreen();
+            if self.entered_full {
+                window.toggle_fullscreen();
+            }
+        }
         cx.notify();
+    }
+
+    /// The size of the clip's player: as large as fits the stage (the whole
+    /// window in full screen). Over a chat window it has the video's own shape,
+    /// so no bars surround it; in the viewer window it is 16:9.
+    fn player_size(&self, window: &Window) -> (f32, f32) {
+        let area = if self.is_full(window) {
+            pair(window.viewport_size())
+        } else {
+            self.stage(window)
+        };
+        let shape = self
+            .clip
+            .as_ref()
+            .filter(|_| self.over)
+            .and_then(|c| c.last_frame())
+            .filter(|f| f.width > 0 && f.height > 0)
+            .map_or(16.0 / 9.0, |f| f.width as f32 / f.height as f32);
+        let w = area.0.min(area.1 * shape);
+        (w, w / shape)
     }
 
     /// Runs a control of the clip; returns whether it applied.
@@ -389,19 +536,19 @@ impl MediaViewer {
 
     /// The area the image fits and pans in: the window less header, footer
     /// and the [`Self::stage_inset`] margins.
-    fn stage(window: &Window) -> (f32, f32) {
+    fn stage(&self, window: &Window) -> (f32, f32) {
         let s = pair(window.viewport_size());
         let (ix, iy) = Self::stage_inset();
         (
             (s.0 - 2.0 * ix).max(1.0),
-            (s.1 - header_height().as_f32() - m::LAYOUT_MEDIA_VIEWER_FOOTER.as_f32() - 2.0 * iy)
-                .max(1.0),
+            (s.1 - header_height().as_f32() - self.footer_height().as_f32() - 2.0 * iy).max(1.0),
         )
     }
 
     fn zoom(&mut self, f: impl FnOnce(&mut ViewState, (f32, f32), (f32, f32)), window: &Window) {
         if let Some(n) = self.natural() {
-            f(&mut self.view, n, Self::stage(window));
+            let stage = self.stage(window);
+            f(&mut self.view, n, stage);
         }
     }
 
@@ -437,7 +584,8 @@ impl MediaViewer {
 
     fn pan_by(&mut self, d: (f32, f32), window: &Window, cx: &mut Context<Self>) {
         if let Some(n) = self.natural() {
-            self.view.pan_by(d, n, Self::stage(window));
+            let stage = self.stage(window);
+            self.view.pan_by(d, n, stage);
             cx.notify();
         }
     }
@@ -506,11 +654,11 @@ impl MediaViewer {
             return;
         }
         match k.key.as_str() {
-            "escape" if window.is_fullscreen() => self.toggle_full_screen(window, cx),
-            "escape" => window.remove_window(),
+            "escape" if self.is_full(window) => self.toggle_full_screen(window, cx),
+            "escape" => self.close(window, cx),
             "c" if cmd => self.copy(cx),
             "a" if cmd && self.pdf_ready() => self.pdf_select_all(cx),
-            "w" if cmd => window.remove_window(),
+            "w" if cmd => self.close(window, cx),
             _ if cmd || k.modifiers.alt => return,
             key if self.pdf_key(key, k.modifiers.shift, cx) => {}
             "left" => self.prev(cx),
@@ -573,10 +721,11 @@ impl Render for MediaViewer {
         let colors = themes::viewer_colors(&theme_colors, &tokens);
         let l = i18n::gpui::localizer(cx);
         let this = cx.entity();
-        let stage = Self::stage(window);
-        let full = window.is_fullscreen();
-        // A clip plays in a 16:9 player as large as the stage (the whole
-        // window in full screen, where the header and footer step aside).
+        let stage = self.stage(window);
+        let full = self.is_full(window);
+        // A clip plays in a player as large as the stage (the whole window in
+        // full screen, where the header and footer step aside).
+        let player = self.player_size(window);
         let clip_el: Option<AnyElement> = match self.clip.as_mut() {
             Some(ctl) => {
                 ctl.set_full_screen(full);
@@ -585,12 +734,6 @@ impl Render for MediaViewer {
                 if ctl.wants_frame() {
                     window.request_animation_frame();
                 }
-                let area = if full {
-                    pair(window.viewport_size())
-                } else {
-                    stage
-                };
-                let w = area.0.min(area.1 * 16.0 / 9.0);
                 let on = ctl.on().cloned();
                 components::clip::render_open_clip_sized(
                     ctl,
@@ -598,7 +741,7 @@ impl Render for MediaViewer {
                     cx.theme(),
                     &l,
                     "media-viewer-clip",
-                    size(px(w), px(w * 9.0 / 16.0)),
+                    size(px(player.0), px(player.1)),
                 )
                 .map(|p| {
                     p.debug_selector(|| "media-viewer-clip".into())
@@ -687,7 +830,7 @@ impl Render for MediaViewer {
         let pdf_el = self.pdf_element(
             (
                 window.viewport_size().width.as_f32(),
-                (window.viewport_size().height - header_height() - m::LAYOUT_MEDIA_VIEWER_FOOTER)
+                (window.viewport_size().height - header_height() - self.footer_height())
                     .as_f32()
                     .max(1.0),
             ),
@@ -817,102 +960,173 @@ impl Render for MediaViewer {
                 )
             };
 
-        let header = crate::titlebar::draggable(
-            div()
-                .flex()
-                .flex_none()
-                .items_center()
-                .gap(m::SPACE_5)
-                .h(header_height())
-                .debug_selector(|| "media-viewer-header".into())
-                .pl(left)
-                .pr(m::SPACE_5)
-                .bg(tokens.viewer_bg)
-                .text_color(tokens.viewer_text)
-                .border_b_1()
-                .border_color(tokens.viewer_border),
-        )
-        .child(components::message_row::avatar(&sender, cx.theme(), None))
-        .child(
-            div()
-                .flex()
-                .flex_col()
-                .flex_1()
-                .min_w_0()
-                .overflow_hidden()
-                .child(
-                    div()
-                        .debug_selector(|| "media-viewer-name".into())
-                        .truncate()
-                        .text_size(m::font_size_sm())
-                        .font_weight(m::font_weight_semibold())
-                        .child(name.clone()),
-                )
-                .child(
-                    div()
-                        .truncate()
-                        .text_size(m::font_size_xs())
-                        .text_color(tokens.viewer_muted)
-                        .child(meta),
-                ),
-        )
-        .when(is_image || pdf_ready, |d| d.child(zoom_group))
-        .when(is_image && ready || self.pdf_has_selection(), |d| {
-            let this = this.clone();
-            d.child(
-                components::copy_feedback::copy_icon_button_with(
-                    "media-viewer-copy",
-                    self.copy_key.clone(),
-                    if pdf_ready {
-                        t!(l, "media-viewer-copy-text")
-                    } else {
-                        t!(l, "media-viewer-copy")
-                    }
-                    .into_owned(),
-                    components::controls::IconButtonSize::Large,
-                    &colors,
-                    cx.theme().status().success,
-                    cx,
-                    move |_, cx| this.update(cx, |v, cx| v.copy(cx)),
-                )
-                .debug_selector(|| "media-viewer-copy".into())
-                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation()),
-            )
-        })
-        .child(action(
+        let close = action(
+            "media-viewer-close",
+            IconName::X,
+            t!(l, "media-viewer-close").into_owned(),
+            &colors,
+            &this,
+            |v, w, cx| v.close(w, cx),
+        );
+        let download = action(
             "media-viewer-download",
             IconName::Download,
             t!(l, "media-viewer-download").into_owned(),
             &colors,
             &this,
             |v, _, cx| v.download(cx),
-        ))
-        .child(action(
-            "media-viewer-open-external",
-            IconName::External,
-            t!(l, "media-viewer-open-external").into_owned(),
-            &colors,
-            &this,
-            |v, _, cx| v.open_external(cx),
-        ))
-        // A file listed without a message (the Files page) has nowhere to jump to.
-        .children(item.as_ref().is_some_and(ViewerItem::has_message).then(|| {
-            text_button(
-                "media-viewer-open-in-channel",
-                IconName::External,
-                t!(l, "media-viewer-open-in-channel").into_owned(),
-                true,
-                |v, cx| v.open_in_channel(cx),
+        );
+        let header = if self.over {
+            let picture = item
+                .as_ref()
+                .and_then(|it| self.host.sender_picture(&it.message, cx));
+            let line = item.as_ref().map(|it| {
+                let time = self.when(it, &l, cx);
+                format!("{time} \u{b7} {name}")
+            });
+            crate::titlebar::draggable(
+                div()
+                    .flex()
+                    .flex_none()
+                    .items_center()
+                    .gap(m::SPACE_5)
+                    .h(header_height())
+                    .debug_selector(|| "media-viewer-header".into())
+                    .pl(left)
+                    .pr(m::SPACE_5),
             )
-        }))
-        .child(action(
-            "media-viewer-close",
-            IconName::X,
-            t!(l, "media-viewer-close").into_owned(),
-            &colors,
-            &this,
-            |_, w, _| w.remove_window(),
-        ));
+            .child(components::message_row::avatar(
+                &sender,
+                cx.theme(),
+                picture.as_ref(),
+            ))
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .flex_1()
+                    .min_w_0()
+                    .overflow_hidden()
+                    .child(
+                        div()
+                            .truncate()
+                            .text_size(m::font_size_sm())
+                            .font_weight(m::font_weight_bold())
+                            .child(sender.clone()),
+                    )
+                    .children(line.map(|line| {
+                        div()
+                            .debug_selector(|| "media-viewer-name".into())
+                            .truncate()
+                            .text_size(m::font_size_xs())
+                            .text_color(tokens.viewer_muted)
+                            .child(line)
+                    })),
+            )
+            .when(is_image || pdf_ready, |d| {
+                d.child(action(
+                    "media-viewer-zoom-out",
+                    ZOOM_OUT_ICON,
+                    t!(l, "media-viewer-zoom-out").into_owned(),
+                    &colors,
+                    &this,
+                    |v, w, cx| v.zoom_out(w, cx),
+                ))
+                .child(action(
+                    "media-viewer-zoom-in",
+                    ZOOM_IN_ICON,
+                    t!(l, "media-viewer-zoom-in").into_owned(),
+                    &colors,
+                    &this,
+                    |v, w, cx| v.zoom_in(w, cx),
+                ))
+            })
+            .child(download)
+            .child(close)
+        } else {
+            crate::titlebar::draggable(
+                div()
+                    .flex()
+                    .flex_none()
+                    .items_center()
+                    .gap(m::SPACE_5)
+                    .h(header_height())
+                    .debug_selector(|| "media-viewer-header".into())
+                    .pl(left)
+                    .pr(m::SPACE_5)
+                    .bg(tokens.viewer_bg)
+                    .text_color(tokens.viewer_text)
+                    .border_b_1()
+                    .border_color(tokens.viewer_border),
+            )
+            .child(components::message_row::avatar(&sender, cx.theme(), None))
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .flex_1()
+                    .min_w_0()
+                    .overflow_hidden()
+                    .child(
+                        div()
+                            .debug_selector(|| "media-viewer-name".into())
+                            .truncate()
+                            .text_size(m::font_size_sm())
+                            .font_weight(m::font_weight_semibold())
+                            .child(name.clone()),
+                    )
+                    .child(
+                        div()
+                            .truncate()
+                            .text_size(m::font_size_xs())
+                            .text_color(tokens.viewer_muted)
+                            .child(meta),
+                    ),
+            )
+            .when(is_image || pdf_ready, |d| d.child(zoom_group))
+            .when(is_image && ready || self.pdf_has_selection(), |d| {
+                let this = this.clone();
+                d.child(
+                    components::copy_feedback::copy_icon_button_with(
+                        "media-viewer-copy",
+                        self.copy_key.clone(),
+                        if pdf_ready {
+                            t!(l, "media-viewer-copy-text")
+                        } else {
+                            t!(l, "media-viewer-copy")
+                        }
+                        .into_owned(),
+                        components::controls::IconButtonSize::Large,
+                        &colors,
+                        cx.theme().status().success,
+                        cx,
+                        move |_, cx| this.update(cx, |v, cx| v.copy(cx)),
+                    )
+                    .debug_selector(|| "media-viewer-copy".into())
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation()),
+                )
+            })
+            .child(download)
+            .child(action(
+                "media-viewer-open-external",
+                IconName::External,
+                t!(l, "media-viewer-open-external").into_owned(),
+                &colors,
+                &this,
+                |v, _, cx| v.open_external(cx),
+            ))
+            // A file listed without a message (the Files page) has nowhere to jump to.
+            .children(item.as_ref().is_some_and(ViewerItem::has_message).then(|| {
+                text_button(
+                    "media-viewer-open-in-channel",
+                    IconName::External,
+                    t!(l, "media-viewer-open-in-channel").into_owned(),
+                    true,
+                    |v, cx| v.open_in_channel(cx),
+                )
+            }))
+            .child(close)
+        };
 
         // Stage: the image (or a loading, failed or PDF card), with previous and next.
         let card = |title: SharedString, line: String, note: String| -> AnyElement {
@@ -1074,13 +1288,26 @@ impl Render for MediaViewer {
             .items_center()
             .justify_center()
             .overflow_hidden()
-            .bg(tokens.viewer_stage)
+            .when(!self.over, |d| d.bg(tokens.viewer_stage))
             .when(can_pan, |d| d.cursor_grab())
             .on_mouse_down(
                 MouseButton::Left,
-                cx.listener(|v, ev: &MouseDownEvent, _, _| v.drag = Some(ev.position)),
+                cx.listener(|v, ev: &MouseDownEvent, _, _| {
+                    v.drag = Some(ev.position);
+                    v.pressed = v.over.then_some(ev.position);
+                }),
             )
-            .on_mouse_up(MouseButton::Left, cx.listener(|v, _, _, _| v.drag = None))
+            .on_mouse_up(
+                MouseButton::Left,
+                cx.listener(|v, ev: &MouseUpEvent, window, cx| {
+                    v.drag = None;
+                    let Some(from) = v.pressed.take() else { return };
+                    let d = ev.position - from;
+                    if d.x.as_f32().abs().max(d.y.as_f32().abs()) <= CLICK_SLOP {
+                        v.stage_click(ev.position, window, cx);
+                    }
+                }),
+            )
             .on_mouse_move(cx.listener(|v, ev: &MouseMoveEvent, window, cx| {
                 let Some(last) = v.drag else { return };
                 if ev.pressed_button != Some(MouseButton::Left) {
@@ -1244,13 +1471,170 @@ impl Render for MediaViewer {
             .flex()
             .flex_col()
             .size_full()
-            .bg(tokens.viewer_bg)
+            // Over a chat the window shows through a little, as a dimmed page.
+            .bg(if bare {
+                tokens.viewer_stage
+            } else if self.over {
+                tokens.viewer_stage.opacity(OVER_STRENGTH)
+            } else {
+                tokens.viewer_bg
+            })
             .text_color(tokens.viewer_text)
             .font_family(components::live_settings::ui_font(cx).0)
             .when(!bare, |d| d.child(header))
             .child(stage_el)
-            .when(!bare, |d| d.child(footer))
+            .when(!bare && !self.over, |d| d.child(footer))
     }
+}
+
+/// Strength of the dark ground of a viewer over a chat window.
+const OVER_STRENGTH: f32 = 0.94;
+
+/// A viewer drawn over a chat window.
+struct Over {
+    window: AnyWindowHandle,
+    viewer: gpui::Entity<MediaViewer>,
+    /// The workspace its files belong to.
+    ws: Option<settings::WorkspaceKey>,
+    /// What had the keyboard before, and gets it back.
+    back: Option<FocusHandle>,
+}
+
+/// The viewers over chat windows, at most one per window.
+#[derive(Default)]
+struct OverWindows(HashMap<WindowId, Over>);
+
+impl Global for OverWindows {}
+
+/// The viewer over window `id`, when one is open there.
+pub fn over_window(id: WindowId, cx: &App) -> Option<gpui::Entity<MediaViewer>> {
+    let over = cx.try_global::<OverWindows>()?.0.get(&id)?;
+    Some(over.viewer.clone())
+}
+
+/// `content` (all a chat window draws) under the viewer open over `window`.
+pub fn with_viewer(content: impl IntoElement, window: &Window, cx: &App) -> AnyElement {
+    match over_window(window.window_handle().window_id(), cx) {
+        None => content.into_any_element(),
+        // A sibling, not a child: the window's key bindings stay out of its keys.
+        Some(viewer) => div()
+            .relative()
+            .size_full()
+            .child(content)
+            .child(
+                div()
+                    .debug_selector(|| "media-viewer-over".into())
+                    .absolute()
+                    .inset_0()
+                    .occlude()
+                    .child(viewer),
+            )
+            .into_any_element(),
+    }
+}
+
+/// The chat window in front, which can show a viewer over itself.
+fn chat_window(cx: &App) -> Option<AnyWindowHandle> {
+    let w = cx.active_window()?;
+    let chat = w.downcast::<crate::root_view::RootView>().is_some()
+        || w.downcast::<crate::popout::PopoutView>().is_some();
+    chat.then_some(w)
+}
+
+/// The images of workspace `ws` (`None`: the active one's), for a viewer.
+fn images_of(ws: Option<&settings::WorkspaceKey>, cx: &App) -> Option<ViewerCache> {
+    match ws {
+        Some(ws) => ::media::image_cache_of(ws, cx),
+        None => ::media::image_cache(None, cx),
+    }
+    .map(|c| ViewerCache::with_budget(c.fetcher(), c.disk_dir().to_path_buf(), c.disk_budget()))
+}
+
+/// Opens the viewer on `gallery` over the chat window `w`, in place of one
+/// already there. `None` when it cannot (an empty gallery, no image cache for
+/// the host's workspace).
+pub fn open_over(
+    w: AnyWindowHandle,
+    gallery: Gallery,
+    host: Rc<dyn ViewerHost>,
+    cx: &mut App,
+) -> Option<gpui::Entity<MediaViewer>> {
+    if gallery.is_empty() {
+        return None;
+    }
+    let ws = host.workspace(cx);
+    let images = images_of(ws.as_ref(), cx)?;
+    // Windows closed under their viewer.
+    let open: Vec<WindowId> = cx.windows().iter().map(|w| w.window_id()).collect();
+    let before = {
+        let over = &mut cx.default_global::<OverWindows>().0;
+        over.retain(|id, _| open.contains(id));
+        over.remove(&w.window_id())
+    };
+    w.update(cx, |_, window, cx| {
+        let back = match before {
+            Some(before) => before.back,
+            None => window.focused(cx),
+        };
+        let viewer = cx.new(|cx| MediaViewer::new(gallery, images, host, cx).over_a_window());
+        viewer.update(cx, |v, cx| {
+            v.watch(window, cx);
+            v.focus(window, cx);
+        });
+        let over = Over {
+            window: w,
+            viewer: viewer.clone(),
+            ws,
+            back,
+        };
+        cx.default_global::<OverWindows>()
+            .0
+            .insert(w.window_id(), over);
+        window.refresh();
+        viewer
+    })
+    .ok()
+}
+
+/// [`open_clip`] over the chat window `w`.
+pub fn open_clip_over(
+    w: AnyWindowHandle,
+    gallery: Gallery,
+    clip: ClipHandoff,
+    full_screen: bool,
+    host: Rc<dyn ViewerHost>,
+    factory: PlayerFactory,
+    cx: &mut App,
+) -> Result<(), Box<ClipHandoff>> {
+    let Some(viewer) = open_over(w, gallery, host, cx) else {
+        return Err(Box::new(clip));
+    };
+    let _ = w.update(cx, |_, window, cx| {
+        viewer.update(cx, |v, cx| {
+            v.set_clip(clip, factory, cx);
+            if full_screen {
+                v.toggle_full_screen(window, cx);
+            }
+        })
+    });
+    Ok(())
+}
+
+/// Closes the viewer over window `id`; `false` when there is none.
+pub fn close_over(id: WindowId, cx: &mut App) -> bool {
+    let Some(over) = cx.default_global::<OverWindows>().0.remove(&id) else {
+        return false;
+    };
+    // Deferred: the window, or the viewer, may be in the middle of an update.
+    cx.defer(move |cx| {
+        let _ = over.window.update(cx, |_, window, cx| {
+            if let Some(back) = &over.back {
+                window.focus(back, cx);
+            }
+            window.refresh();
+        });
+    });
+    true
 }
 
 /// The open viewer window, reused for the next image clicked, and the
@@ -1280,6 +1664,20 @@ pub fn open_window(cx: &App) -> Option<WindowHandle<MediaViewer>> {
 
 /// Closes the viewer (workspace switch, sign-out, workspace removal).
 pub fn close(cx: &mut App) {
+    let over: Vec<WindowId> = cx
+        .default_global::<OverWindows>()
+        .0
+        .keys()
+        .copied()
+        .collect();
+    for id in over {
+        close_over(id, cx);
+    }
+    close_own_window(cx);
+}
+
+/// Closes the viewer that has a window of its own.
+fn close_own_window(cx: &mut App) {
     // A window still opening is not wanted either: it is removed when it appears.
     cx.default_global::<OpeningViewer>().0.cancel();
     if let Some(h) = cx.try_global::<OpenViewer>().and_then(|o| o.0) {
@@ -1291,20 +1689,35 @@ pub fn close(cx: &mut App) {
 /// Closes the viewer when it shows files of `ws` (or of an unknown
 /// workspace): the main window that showed `ws` switched to another one.
 pub fn close_for(ws: &settings::WorkspaceKey, cx: &mut App) {
+    let over: Vec<WindowId> = cx
+        .default_global::<OverWindows>()
+        .0
+        .iter()
+        .filter(|(_, o)| o.ws.as_ref().is_none_or(|k| k == ws))
+        .map(|(id, _)| *id)
+        .collect();
+    for id in over {
+        close_over(id, cx);
+    }
     let opening = cx.default_global::<OpeningViewer>();
     if opening.0.busy() && opening.1.as_ref().is_none_or(|k| k == ws) {
         opening.0.cancel();
     }
     let shown = cx.try_global::<OpenViewer>().and_then(|o| o.1.clone());
     if shown.is_none_or(|k| &k == ws) {
-        close(cx);
+        close_own_window(cx);
     }
 }
 
-/// Opens the viewer on `gallery`, or shows it in the viewer already open.
+/// Opens the viewer on `gallery` over the chat window in front; without one, in
+/// a window of its own, or in the viewer window already open.
 /// Images load through the [`::media::ImageCache`] of the host's
 /// workspace (its fetcher and disk cache); without one nothing opens.
 pub fn open(gallery: Gallery, host: Rc<dyn ViewerHost>, cx: &mut App) {
+    if let Some(w) = chat_window(cx) {
+        open_over(w, gallery, host, cx);
+        return;
+    }
     show(gallery, host, cx, |_, _| {});
 }
 
@@ -1322,13 +1735,7 @@ fn show(
         return false;
     }
     let ws = host.workspace(cx);
-    let images = |cx: &App| {
-        match &ws {
-            Some(ws) => ::media::image_cache_of(ws, cx),
-            None => ::media::image_cache(None, cx),
-        }
-        .map(|c| ViewerCache::with_budget(c.fetcher(), c.disk_dir().to_path_buf(), c.disk_budget()))
-    };
+    let images = |cx: &App| images_of(ws.as_ref(), cx);
     let Some(first) = images(cx) else {
         return false;
     };
@@ -1373,6 +1780,9 @@ pub fn open_clip(
     factory: PlayerFactory,
     cx: &mut App,
 ) -> Result<(), Box<ClipHandoff>> {
+    if let Some(w) = chat_window(cx) {
+        return open_clip_over(w, gallery, clip, full_screen, host, factory, cx);
+    }
     // The window may still be opening: the clip goes in once it exists. Then
     // a window that fails to open takes the clip with it (nothing to give back).
     let slot = Rc::new(std::cell::RefCell::new(Some((clip, factory))));

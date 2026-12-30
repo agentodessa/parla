@@ -762,6 +762,14 @@ pub fn thread_header(subtitle: &str, actions: &ThreadHeaderActions, cx: &App) ->
 
 impl Render for PopoutView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let content = self.draw(window, cx);
+        crate::media_viewer::with_viewer(content, window, cx)
+    }
+}
+
+impl PopoutView {
+    /// Everything the window shows but the viewer over it.
+    fn draw(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let colors = *cx.theme().colors();
         if crate::idle_lock::is_locked(cx) {
             let focus = self

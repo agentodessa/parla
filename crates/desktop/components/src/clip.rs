@@ -183,8 +183,8 @@ pub enum ClipControl {
     Key(ClipKey),
     /// Opens the clip in the media viewer (the timeline's card only).
     OpenInViewer,
-    /// The timeline's card opens the clip in the viewer full screen; the
-    /// viewer toggles its window's full screen.
+    /// The viewer toggles full screen; on the timeline's card it would open the
+    /// clip in the viewer full screen.
     FullScreen,
 }
 
@@ -1219,7 +1219,8 @@ pub fn render_clip(
         .justify_center()
         .size(metrics::SPACE_12)
         .rounded(metrics::radius_full())
-        .bg(tokens.signal)
+        // The ground of every control over a picture, so it reads on any frame.
+        .bg(tokens.viewer_nav_bg)
         .shadow(crate::controls::shadow(crate::controls::Shadow::Lg))
         .child(
             crate::icon::Icon::new(if fallback {
@@ -1228,7 +1229,7 @@ pub fn render_clip(
                 IconName::Play
             })
             .size(metrics::ICON_SIZE_XL)
-            .color(tokens.viewer_bg),
+            .color(tokens.viewer_text),
         );
     // Past the poster, the state reads under the button (downloading,
     // opening, or why it opens in the browser).
@@ -1707,7 +1708,7 @@ fn controls(
         .when(ctl.place == Place::Card, |row| {
             row.child(icon_control(
                 "clip-open-viewer",
-                IconName::External,
+                IconName::Maximize,
                 labels.open_viewer.clone(),
                 None,
                 theme,
@@ -1716,12 +1717,13 @@ fn controls(
                 ClipControl::OpenInViewer,
             ))
         })
-        .when(ctl.place != Place::Plain, |row| {
+        // One button to enlarge: the card opens the viewer, the viewer full screen.
+        .when(ctl.place == Place::Viewer, |row| {
             row.child(icon_control(
                 "clip-fullscreen",
                 IconName::Maximize,
                 labels.full_screen.clone(),
-                (ctl.place == Place::Viewer).then_some(ctl.full_screen),
+                Some(ctl.full_screen),
                 theme,
                 skin,
                 on,

@@ -293,6 +293,9 @@ pub fn close_window(cx: &mut App) {
     let Some(handle) = cx.active_window() else {
         return;
     };
+    if crate::media_viewer::close_over(handle.window_id(), cx) {
+        return;
+    }
     let is_main = handle.downcast::<crate::root_view::RootView>().is_some();
     match close_plan(
         is_main,
