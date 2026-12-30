@@ -710,31 +710,50 @@ async fn two_reconnects_never_fetch_at_once(cx: &mut TestAppContext) {
     settle_until(cx, |_| caught_up(&r, "C2", 61));
 }
 
+/// Different conversations catch up side by side, a few at a time.
+#[gpui::test]
+async fn conversations_catch_up_side_by_side(cx: &mut TestAppContext) {
+    let cs = ["C2", "C3", "C4", "C5", "C6", "C7"];
+    let r = rig_with(cx, &cs);
+    miss_in(&r, &cs, 5);
+    r.provider.hold(Op::HistoryBetween);
+    reconnect(&r);
+    settle_until(cx, |_| history_calls(&r).len() == 4);
+    settle(cx);
+    assert_eq!(history_calls(&r).len(), 4, "no more than four in flight");
+    assert_eq!(queued(cx, &r), 2);
+    r.provider.release();
+    settle_until(cx, |_| cs.iter().all(|c| caught_up(&r, c, 5)));
+    assert_eq!(history_calls(&r).len(), cs.len());
+}
+
 /// A conversation pending from two syncs is fetched once, from the older
-/// start, once the runner is free.
+/// start, once its first job is over.
 #[gpui::test]
 async fn a_conversation_pending_from_two_syncs_is_fetched_once(cx: &mut TestAppContext) {
     let r = rig_with(cx, &["C2", "C3"]);
     miss_in(&r, &["C2", "C3"], 61);
     r.provider.hold(Op::HistoryBetween);
     reconnect(&r);
-    settle_until(cx, |_| history_calls(&r).len() == 1);
-    // The runner holds C2's job and C3 waits from the first sync. The second
-    // sync plans both again in one step: C2 queues anew (the runner took the
-    // first), C3 merges into the pending one.
-    assert_eq!(queued(cx, &r), 1);
+    settle_until(cx, |_| history_calls(&r).len() == 2);
+    // The runner holds a job of each. The second sync queues both anew, the
+    // third merges into the pending ones.
+    assert_eq!(queued(cx, &r), 0);
     reconnect(&r);
     settle_until(cx, |cx| queued(cx, &r) == 2);
-    assert_eq!(history_calls(&r).len(), 1);
+    reconnect(&r);
+    settle(cx);
+    assert_eq!(queued(cx, &r), 2);
+    assert_eq!(history_calls(&r).len(), 2);
     r.provider.release();
-    // The first job was taken by the runner; each conversation is pending
-    // once however many syncs planned it: 1 + 2 fetches, not 1 + 2 * 2.
+    // Each conversation is pending once however many syncs planned it:
+    // 2 + 2 fetches, not 2 + 2 * 2.
     settle_until(cx, |cx| {
         caught_up(&r, "C2", 61) && caught_up(&r, "C3", 61) && queued(cx, &r) == 0
     });
     settle(cx);
     let calls = history_calls(&r);
-    assert_eq!(calls.len(), 3, "{calls:?}");
+    assert_eq!(calls.len(), 4, "{calls:?}");
     assert!(
         calls.iter().all(|(_, after)| *after == ts(&t(1))),
         "{calls:?}"

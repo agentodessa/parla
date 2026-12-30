@@ -267,6 +267,15 @@ struct QueuedJob {
     credits: usize,
 }
 
+/// Catch-up jobs in flight at once. Each is mostly a round trip, so one at a
+/// time made the first sync of a day as long as all of them in a row.
+const CATCH_UP_PARALLEL: usize = 4;
+/// Jobs one runner starts before it goes back to one at a time: past this many
+/// the provider's rate limit sets the pace (Slack allows about 50 history reads
+/// a minute), and a conversation the user opens should not wait behind more
+/// than one of them.
+const CATCH_UP_BURST: usize = 40;
+
 /// `counts` as the reducer takes them: `current` is false when they were
 /// asked for before the last reconnect.
 fn counts_input(counts: Vec<domain::ConversationCounts>, current: bool) -> Input {
@@ -1334,8 +1343,9 @@ impl WorkspaceSession {
     }
 
     /// Spawns the one runner of the catch-up queue when none runs: it takes
-    /// jobs until the queue is empty. Every finished job (a failed one too)
-    /// is applied and, for the current generation, counted towards the first
+    /// jobs, up to [`CATCH_UP_PARALLEL`] at a time and one per conversation,
+    /// until the queue is empty. Every finished job (a failed one too) is
+    /// applied and, for the current generation, counted towards the first
     /// sync. A dropped session stops it.
     fn start_catch_up_runner(&mut self, cx: &mut Context<Self>) {
         if !self.catch_up_queue.start() {
@@ -1344,27 +1354,51 @@ impl WorkspaceSession {
         let p = self.provider.clone();
         let handle = crate::runtime::handle(cx);
         cx.spawn(async move |this, cx| {
+            use futures::{FutureExt as _, StreamExt as _};
+            let mut in_flight = futures::stream::FuturesUnordered::new();
+            let mut started = 0usize;
             loop {
-                let Ok((next, asked)) = this.update(cx, |s, cx| {
-                    let next = s.catch_up_queue.pop();
-                    if next.is_none() {
+                let Ok((next, asked, running)) = this.update(cx, |s, cx| {
+                    let mut next = Vec::new();
+                    loop {
+                        let max = if started < CATCH_UP_BURST {
+                            CATCH_UP_PARALLEL
+                        } else {
+                            1
+                        };
+                        let Some(job) = s.catch_up_queue.take(max) else {
+                            break;
+                        };
+                        started += 1;
+                        next.push(job);
+                    }
+                    let running = s.catch_up_queue.is_running();
+                    if !running {
                         s.settle_sync(cx);
                     }
-                    (next, s.state.reconnects)
+                    (next, s.state.reconnects, running)
                 }) else {
                     break;
                 };
-                let Some((job, tag)) = next else { break };
-                let p = p.clone();
-                let started = job.clone();
-                let fut = async move { sync::run(&*p, job).await };
-                let out = match &handle {
-                    Some(h) => h.spawn(fut).await.ok(),
-                    None => Some(fut.await),
+                for (job, tag) in next {
+                    let (p, planned) = (p.clone(), job.clone());
+                    let fut = async move { sync::run(&*p, job).await };
+                    let out = match &handle {
+                        Some(h) => h.spawn(fut).map(|r| r.ok()).boxed(),
+                        None => fut.map(Some).boxed(),
+                    };
+                    in_flight.push(async move { (planned, tag, asked, out.await) });
+                }
+                if !running {
+                    break;
+                }
+                let Some((job, tag, asked, out)) = in_flight.next().await else {
+                    break;
                 };
                 let alive = this.update(cx, |s, cx| {
+                    s.catch_up_queue.finish(&job.conversation);
                     let current = asked == s.state.reconnects;
-                    s.apply(::effects::catch_up::settled(&started, out, current), cx);
+                    s.apply(::effects::catch_up::settled(&job, out, current), cx);
                     // The progress is the current generation's, and never
                     // beyond its total.
                     if s.store_gen == tag.generation {

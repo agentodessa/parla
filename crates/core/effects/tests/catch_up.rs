@@ -131,6 +131,38 @@ fn one_runner_at_a_time() {
     assert!(q.start(), "idle again");
 }
 
+/// The jobs `take` gives out until it says no.
+fn take_all(q: &mut CatchUpQueue, max: usize) -> Vec<CatchUp> {
+    std::iter::from_fn(|| q.take(max).map(|(j, ())| j)).collect()
+}
+
+#[test]
+fn several_jobs_run_at_once_but_one_per_conversation() {
+    let mut q = CatchUpQueue::default();
+    for c in ["a", "b", "c"] {
+        q.push(job(c, "1.000000"), ());
+    }
+    assert!(q.start());
+    assert_eq!(
+        take_all(&mut q, 2),
+        vec![job("a", "1.000000"), job("b", "1.000000")]
+    );
+    // `a` moved again while its job is in flight: it waits, `c` does not.
+    q.push(job("a", "2.000000"), ());
+    q.finish(&cid("b"));
+    assert_eq!(take_all(&mut q, 2), vec![job("c", "1.000000")]);
+    q.finish(&cid("c"));
+    assert_eq!(take_all(&mut q, 2), vec![], "`a` is still in flight");
+    assert!(q.is_running());
+    q.finish(&cid("a"));
+    assert_eq!(take_all(&mut q, 2), vec![job("a", "2.000000")]);
+    assert_eq!(take_all(&mut q, 2), vec![]);
+    assert!(q.is_running(), "the last job is still in flight");
+    q.finish(&cid("a"));
+    assert_eq!(take_all(&mut q, 2), vec![]);
+    assert!(!q.is_running(), "nothing pending, nothing in flight");
+}
+
 #[test]
 fn clear_stops_the_runner_and_drops_the_jobs() {
     let mut q = CatchUpQueue::<()>::default();

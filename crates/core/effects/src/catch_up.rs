@@ -83,9 +83,16 @@ impl Tag for () {
 /// runner [`pop`](Self::pop)s until the queue is empty, which also clears the
 /// running flag in the same step, so there is never more than one runner and
 /// never a pending job without one.
+///
+/// A runner that keeps several jobs in flight uses [`take`](Self::take) and
+/// [`finish`](Self::finish) in place of `pop`: still one runner, and never two
+/// jobs of one conversation at once.
 #[derive(Debug)]
 pub struct CatchUpQueue<T = ()> {
     pending: std::collections::VecDeque<(CatchUp, T)>,
+    /// Conversations of the jobs [`take`](Self::take) gave out and
+    /// [`finish`](Self::finish) has not seen yet.
+    taken: Vec<ConversationId>,
     running: bool,
 }
 
@@ -93,6 +100,7 @@ impl<T> Default for CatchUpQueue<T> {
     fn default() -> Self {
         Self {
             pending: std::collections::VecDeque::new(),
+            taken: Vec::new(),
             running: false,
         }
     }
@@ -137,9 +145,36 @@ impl<T: Tag> CatchUpQueue<T> {
         next
     }
 
+    /// The next job of a runner with several in flight, while fewer than `max`
+    /// are: the first pending one whose conversation has none in flight. Once
+    /// nothing is pending or in flight the running flag is cleared, and the
+    /// runner must end.
+    pub fn take(&mut self, max: usize) -> Option<(CatchUp, T)> {
+        if self.taken.len() < max
+            && let Some(i) = self
+                .pending
+                .iter()
+                .position(|(p, _)| !self.taken.contains(&p.conversation))
+        {
+            let next = self.pending.remove(i)?;
+            self.taken.push(next.0.conversation.clone());
+            return Some(next);
+        }
+        if self.pending.is_empty() && self.taken.is_empty() {
+            self.running = false;
+        }
+        None
+    }
+
+    /// The job [`take`](Self::take) gave out for `c` is over.
+    pub fn finish(&mut self, c: &ConversationId) {
+        self.taken.retain(|t| t != c);
+    }
+
     /// Drops every pending job and the running flag (the session closed).
     pub fn clear(&mut self) {
         self.pending.clear();
+        self.taken.clear();
         self.running = false;
     }
 
