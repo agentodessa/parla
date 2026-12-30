@@ -583,6 +583,8 @@ pub struct RootView {
     rail_self: Option<RailSelfCache>,
     /// The rail's callbacks, built once.
     rail_actions: Option<RailActions>,
+    /// The rail badges and unread bars that are moving.
+    rail_motion: components::badge_motion::RailMotion,
     /// The titlebar's callbacks, built once, and its labels, rebuilt when the
     /// language or the workspace name changes.
     titlebar_cache: Option<TitlebarCache>,
@@ -597,7 +599,7 @@ pub struct RootView {
     /// Observers of the background workspaces: they redraw the rail only when
     /// a badge (mentions, unread, expired, lean) changes.
     rail_subs: Vec<Subscription>,
-    rail_marks: std::collections::HashMap<WorkspaceKey, (u32, bool, bool, bool, bool)>,
+    rail_marks: std::collections::HashMap<WorkspaceKey, (u32, bool, bool, bool, bool, bool)>,
     /// Per-workspace `accent` colours, read again when the settings change.
     rail_accents: Option<(
         u64,
@@ -750,6 +752,7 @@ impl RootView {
             rail_icon: None,
             rail_self: None,
             rail_actions: None,
+            rail_motion: Default::default(),
             titlebar_cache: None,
             header_fns: Default::default(),
             header_dropped: Default::default(),
@@ -1292,6 +1295,7 @@ impl RootView {
                 continue;
             }
             let sub = cx.observe(&session, move |this, session, cx| {
+                let synced = session.read(cx).synced();
                 let s = session.read(cx).state();
                 let t = s.totals();
                 let marks = (
@@ -1303,6 +1307,8 @@ impl RootView {
                         .as_ref()
                         .and_then(|me| s.dnd.get(me))
                         .is_some_and(|d| d.active(components::now_secs(cx))),
+                    // The rail takes its baseline when the sync ends.
+                    synced,
                 );
                 if this.rail_marks.insert(key.clone(), marks) != Some(marks) {
                     cx.notify();
@@ -2401,6 +2407,12 @@ impl RootView {
 
     pub fn sidebar(&self) -> Option<&Entity<Sidebar<WorkspaceSession>>> {
         self.ready.as_ref().map(|r| &r.sidebar)
+    }
+
+    /// The rail badges that are moving (a test hook).
+    #[doc(hidden)]
+    pub fn rail_motion(&self) -> &components::badge_motion::RailMotion {
+        &self.rail_motion
     }
 
     pub fn session(&self) -> Option<&Entity<WorkspaceSession>> {
@@ -7931,7 +7943,17 @@ impl Render for RootView {
                     }),
                 }
             });
-        let rail_children = components::rail::render_rail(&items, &actions, cx);
+        // What a sync brings is not news: the gate the sidebar uses too.
+        let workspaces = self.workspaces.clone();
+        let loaded = move |key: &WorkspaceKey, cx: &App| {
+            workspaces
+                .read(cx)
+                .session(key)
+                .is_some_and(|s| s.read(cx).synced())
+        };
+        self.rail_motion.sync(&items, &loaded, cx);
+        let rail_children =
+            components::rail::render_rail_moving(&items, &actions, Some(&self.rail_motion), cx);
         if actions.scroll.pending() {
             // The list is measured after its first frame; draw once more to
             // scroll the selected workspace into view.
