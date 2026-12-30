@@ -330,18 +330,22 @@ impl RootView {
             self.notice(text, cx);
             return false;
         }
-        let room = self
-            .pane_rects(window, cx)
-            .get(&self.tree.focused())
-            .is_some_and(|r| match axis {
-                Axis::Row => r.width / 2.0 >= f32::from(m::LAYOUT_TIMELINE_MIN),
-                Axis::Column => r.height / 2.0 >= f32::from(m::LAYOUT_SPLIT_MIN_HEIGHT),
-            });
+        let room = self.has_room(axis, window, cx);
         if !room {
             let text = t!(cx, "pane-no-room").into_owned();
             self.notice(text, cx);
         }
         room
+    }
+
+    /// Whether the focused pane is large enough to split.
+    pub(super) fn has_room(&self, axis: Axis, window: &Window, cx: &App) -> bool {
+        self.pane_rects(window, cx)
+            .get(&self.tree.focused())
+            .is_some_and(|r| match axis {
+                Axis::Row => r.width / 2.0 >= f32::from(m::LAYOUT_TIMELINE_MIN),
+                Axis::Column => r.height / 2.0 >= f32::from(m::LAYOUT_SPLIT_MIN_HEIGHT),
+            })
     }
 
     /// An empty pane beside or below the focused one, with the focus. The
@@ -436,7 +440,7 @@ impl RootView {
 
     /// The pane, focused or not, whose right column holds the thread `root` of
     /// `session` (ids repeat across workspaces).
-    fn pane_with_thread(
+    pub(super) fn pane_with_thread(
         &self,
         session: &Entity<WorkspaceSession>,
         root: &MessageId,
@@ -453,7 +457,7 @@ impl RootView {
     }
 
     /// The pane, focused or not, that shows conversation `c` of `session`.
-    fn pane_with_conversation(
+    pub(super) fn pane_with_conversation(
         &self,
         session: &Entity<WorkspaceSession>,
         c: &domain::ConversationId,
@@ -770,7 +774,7 @@ impl RootView {
     /// The focused pane changed: its conversation becomes the selected one and
     /// the other panes' stay loaded. Neither reads anything: the timeline
     /// reports what is seen once it has the focus.
-    fn enter_pane(&mut self, opened: bool, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn enter_pane(&mut self, opened: bool, window: &mut Window, cx: &mut Context<Self>) {
         self.follow_pane_session(window, cx);
         let Some(session) = self.ready.as_ref().map(|r| r.session.clone()) else {
             // Its workspace has no session: the other panes keep theirs.
@@ -944,7 +948,7 @@ impl RootView {
 
     /// The focus fell on an empty pane and the selected conversation closed
     /// with its own: the sidebar highlights nothing.
-    fn deselect_closed(&self, cx: &mut Context<Self>) {
+    pub(super) fn deselect_closed(&self, cx: &mut Context<Self>) {
         if !self.shown(cx).is_empty() {
             return;
         }
@@ -1355,7 +1359,7 @@ impl RootView {
 
     /// Closes the panel that covers the focused pane, whose conversation was
     /// opened. Returns whether there was one.
-    fn uncover(&mut self, window: &Window, cx: &mut Context<Self>) -> bool {
+    pub(super) fn uncover(&mut self, window: &Window, cx: &mut Context<Self>) -> bool {
         let covered = self.covered(self.tree.focused(), window, cx);
         if covered {
             self.close_right(cx);
