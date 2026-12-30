@@ -8,6 +8,7 @@ mod interact;
 mod split_restore;
 mod split_view;
 mod split_workspaces;
+use split_workspaces::Kept;
 pub(crate) use split_workspaces::reveal_pane;
 
 use std::borrow::Cow;
@@ -580,7 +581,7 @@ pub struct RootView {
     /// Painted bounds of the rail and sidebar, which the tour spotlights.
     tour_targets: components::tour::TourTargets,
     /// Hit chosen in the search panel, revealed once its conversation is shown.
-    pending_reveal: Option<MessageId>,
+    pending_reveal: Option<(WorkspaceKey, MessageId)>,
     /// The rail's workspace icon, from the provider's persisted account row.
     rail_icon: Option<domain::ImageRef>,
     /// The rail's own avatar, kept while its session, name and presence stay
@@ -1212,7 +1213,8 @@ impl RootView {
     fn sync_active(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.observe_background(cx);
         self.sync_title(window, cx);
-        self.drop_gone_panes(window, cx);
+        self.carry_drafts(cx);
+        let renewed = self.drop_gone_panes(window, cx);
         self.apply_restores(window, cx);
         self.fill_waiting_panes(window, cx);
         let id = self.window_id;
@@ -1244,7 +1246,16 @@ impl RootView {
                     // focus and every pane stays as it is.
                     let selected = session.read(cx).selected().cloned();
                     let shown = match opening {
-                        Opening::Workspace => self.pane_showing_workspace(&session, cx),
+                        // Signed in to again: the focused pane keeps the focus.
+                        Opening::Workspace if self.renews_shown(&session, cx) => None,
+                        // An empty pane of it, only when it was signed in to again.
+                        Opening::Workspace => {
+                            self.pane_showing_workspace(&session, cx).or_else(|| {
+                                (renewed.into_iter()).find(|id| {
+                                    self.pane_session(*id, cx).as_ref() == Some(&session)
+                                })
+                            })
+                        }
                         Opening::Conversation => {
                             selected.and_then(|c| self.pane_showing(&session, &c, cx))
                         }
@@ -2669,16 +2680,25 @@ impl RootView {
         let ready = self.make_ready(session.clone(), window, cx);
         // A focused pane that shows this session already keeps what it holds.
         let kept = self.shown(cx).session.as_ref() == Some(&session);
+        let renewed = (self.is_split() && self.renews_shown(&session, cx))
+            .then(|| self.kept(self.tree.focused(), cx));
         if !kept {
             self.leave_session(cx);
             // The pane it fills is the focused one: nothing in it is beside.
             session.update(cx, |s, _| s.set_selected_beside(false));
-            self.in_pane(cx, |p, _| p.show_session(session));
+            self.in_pane(cx, |p, _| p.show_session(session.clone()));
         }
         self.ready = Some(ready);
         self.phase = Phase::Ready;
         self.rail_probe = None;
         self.refresh_rail_icon(cx);
+        if let Some(Kept::Thread(_) | Kept::Nothing) = &renewed {
+            self.leave_empty(self.pane(), &session, cx);
+            self.note_selection(session, true, cx);
+        }
+        if let Some(Kept::Thread(root)) = renewed {
+            self.open_thread_panel(root, window, cx);
+        }
         // A restored session may already have a conversation open.
         self.await_next_opened(cx);
         self.sync_chat(window, cx);
@@ -3868,6 +3888,8 @@ impl RootView {
 
     /// Asks the provider for a new direct message with `u`; the window waits
     /// for it (`direct_opened`, `direct_failed`), or says the provider cannot.
+    /// It opens in the window of `ws` and the pane that shows it, else the
+    /// focused pane switches to `ws` first.
     fn start_direct(
         &mut self,
         ws: WorkspaceKey,
@@ -3876,6 +3898,12 @@ impl RootView {
         name: String,
         cx: &mut Context<Self>,
     ) {
+        if let Some(h) = self.window_for(&ws, cx) {
+            let session = session.clone();
+            return Self::forward(h, cx, move |root, _, cx| {
+                root.start_direct(ws, &session, u, name, cx)
+            });
+        }
         if !session.read(cx).state().caps.open_direct {
             let l = i18n::gpui::localizer(cx);
             let said = t!(l, "shell-dm-unsupported", person = name).into_owned();
@@ -3883,6 +3911,9 @@ impl RootView {
             return;
         }
         components::Toasts::remove(cx, "shell-dm-failed");
+        if self.workspaces.read(cx).shown_in(self.window_id) != Some(&ws) {
+            self.show_here(&ws, Opening::Workspace, cx);
+        }
         self.pending_dms.push((ws, u.clone(), name, None));
         session.update(cx, |s, cx| s.open_direct_now(u, cx));
     }
@@ -4334,15 +4365,21 @@ impl RootView {
     fn open_hit(&mut self, id: MessageId, cx: &mut Context<Self>) {
         let Some(ready) = &self.ready else { return };
         // Noted for the history entry; the jump itself scrolls and highlights.
-        self.pending_reveal = Some(id.clone());
+        let ws = ready.session.read(cx).state().workspace.clone();
+        self.pending_reveal = Some((ws, id.clone()));
         ready.session.update(cx, |s, cx| s.open_at(id, cx));
         self.apply_pending_reveal(cx);
     }
 
     fn apply_pending_reveal(&mut self, cx: &mut Context<Self>) {
-        let Some(id) = self.pending_reveal.clone() else {
+        let Some((ws, id)) = self.pending_reveal.clone() else {
             return;
         };
+        // Conversation ids repeat across workspaces.
+        let session = self.pane_session(self.tree.focused(), cx);
+        if session.is_none_or(|s| s.read(cx).state().workspace != ws) {
+            return;
+        }
         let Some(chat) = self.shown(cx).chat.as_ref() else {
             return;
         };
@@ -4872,6 +4909,15 @@ impl RootView {
         }
     }
 
+    /// Something of `ws`, which has no session, was asked for: its window
+    /// comes forward, else the focused pane waits for it and says so.
+    fn wait_for_workspace(&mut self, ws: WorkspaceKey, cx: &mut Context<Self>) {
+        match self.window_for(&ws, cx) {
+            Some(h) => Self::forward(h, cx, move |root, _, cx| root.wait_for_workspace(ws, cx)),
+            None => self.show_here(&ws, Opening::Conversation, cx),
+        }
+    }
+
     /// Shows conversation `c` of workspace `ws` (making that workspace the
     /// active one) and, for a jump, scrolls to `message`.
     pub fn navigate(
@@ -4883,7 +4929,7 @@ impl RootView {
         cx: &mut Context<Self>,
     ) {
         let Some(session) = self.workspaces.read(cx).session(&ws) else {
-            return;
+            return self.wait_for_workspace(ws, cx);
         };
         // A pane that shows it takes the focus, in this window or another.
         if !self.focus_pane_showing(&ws, &c, window, cx)
@@ -4900,7 +4946,7 @@ impl RootView {
         }
         match message {
             Some(id) => {
-                self.pending_reveal = Some(id.clone());
+                self.pending_reveal = Some((ws, id.clone()));
                 session.update(cx, |s, cx| {
                     s.seed_from_store(id.conversation.clone(), cx);
                     s.open_at(id, cx);
@@ -4926,7 +4972,7 @@ impl RootView {
         cx: &mut Context<Self>,
     ) {
         let Some(session) = self.workspaces.read(cx).session(&ws) else {
-            return;
+            return self.wait_for_workspace(ws, cx);
         };
         let here = self.pane_of(&ws, &root.conversation, cx).is_some();
         if !here
@@ -5012,7 +5058,8 @@ impl RootView {
         let message = self
             .pending_reveal
             .clone()
-            .filter(|m| m.conversation == conversation);
+            .filter(|(w, m)| *w == ws && m.conversation == conversation)
+            .map(|(_, m)| m);
         let entry = NavEntry {
             workspace: ws,
             conversation,
@@ -5364,7 +5411,9 @@ impl RootView {
             self.close_quick_switcher(window, cx);
             return;
         }
-        if self.ready.is_none() {
+        // The focused pane may wait for its workspace while others run.
+        let w = self.workspaces.read(cx);
+        if !w.accounts().iter().any(|a| w.session(&a.key).is_some()) {
             return;
         }
         let items = self.scoped_switch_items(scope, cx);
@@ -5374,7 +5423,8 @@ impl RootView {
             .with_scope(scope)
             .with_split();
         let shown = self.workspaces.read(cx).shown_in(self.window_id).cloned();
-        if let Some(ws) = shown.filter(|_| scope == components::SwitchScope::All) {
+        let searches = scope == components::SwitchScope::All && self.ready.is_some();
+        if let Some(ws) = shown.filter(|_| searches) {
             delegate = delegate.with_search_row(ws);
         }
         let delegate = delegate.with_paste_handler(Rc::new(
@@ -5706,7 +5756,9 @@ impl RootView {
                     let focus = chat.composer.read(cx).focus_handle(cx);
                     window.focus(&focus, cx);
                 }
-                None if self.shown(cx).content.waiting().is_some() => {
+                None if self.shown(cx).content.waiting().is_some()
+                    || (self.is_split() && self.shown(cx).waiting.is_some()) =>
+                {
                     let focus = self.shown(cx).focus.clone();
                     window.focus(&focus, cx);
                 }
@@ -7250,6 +7302,39 @@ impl RootView {
         };
         self.close_right(cx);
         self.note_panel_opened(cx);
+        let session_for_draft = session.clone();
+        let thread = self.new_thread_pane(session, root.clone(), window, cx);
+        let focus = thread.panel.read(cx).composer().read(cx).focus_handle(cx);
+        window.focus(&focus, cx);
+        let right = RightPanel::Thread(thread);
+        self.in_pane(cx, |p, _| {
+            p.right = Some(right);
+            // Alone in a split pane, the thread is what the pane holds.
+            if p.chat.is_none()
+                && p.collection.is_none()
+                && let Some(opens) = p.content.waiting()
+            {
+                p.content = PaneContent::Thread {
+                    opens,
+                    root: root.clone(),
+                };
+            }
+        });
+        if let Some(ws) = self.workspaces.read(cx).shown_in(self.window_id).cloned() {
+            let snippet = thread_snippet(&session_for_draft, &root, cx);
+            self.nav.opened_thread(ws, root, snippet);
+        }
+        cx.notify();
+    }
+
+    /// The panel of the thread under `root` of `session`, for a pane.
+    fn new_thread_pane(
+        &mut self,
+        session: Entity<WorkspaceSession>,
+        root: MessageId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> ThreadPane {
         let clock = cx.global::<SettingsStore>().current().messages.clock;
         let session_for_draft = session.clone();
         let own = session.clone();
@@ -7286,27 +7371,7 @@ impl RootView {
         );
         let thread_composer = panel.read(cx).composer().clone();
         restore_draft_for(&session_for_draft, &thread_composer, &thread_key(&root), cx);
-        let focus = panel.read(cx).composer().read(cx).focus_handle(cx);
-        window.focus(&focus, cx);
-        let right = RightPanel::Thread(ThreadPane { panel, _sub: sub });
-        self.in_pane(cx, |p, _| {
-            p.right = Some(right);
-            // Alone in a split pane, the thread is what the pane holds.
-            if p.chat.is_none()
-                && p.collection.is_none()
-                && let Some(opens) = p.content.waiting()
-            {
-                p.content = PaneContent::Thread {
-                    opens,
-                    root: root.clone(),
-                };
-            }
-        });
-        if let Some(ws) = self.workspaces.read(cx).shown_in(self.window_id).cloned() {
-            let snippet = thread_snippet(&session_for_draft, &root, cx);
-            self.nav.opened_thread(ws, root, snippet);
-        }
-        cx.notify();
+        ThreadPane { panel, _sub: sub }
     }
 
     /// The pane whose right column is `panel`.
