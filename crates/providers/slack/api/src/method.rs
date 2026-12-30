@@ -245,6 +245,7 @@ method!(DND_INFO, "dnd.info", T3);
 method!(DND_TEAM_INFO, "dnd.teamInfo", T2);
 method!(DND_SET_SNOOZE, "dnd.setSnooze", T2);
 method!(DND_END_SNOOZE, "dnd.endSnooze", T2);
+method!(DND_END_DND, "dnd.endDnd", T2);
 
 // Huddles. `huddles.get` and `huddles.history` were seen in the 2026-11-13 capture
 // (`tests/fixtures/spike/`).

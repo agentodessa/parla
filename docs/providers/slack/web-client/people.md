@@ -79,7 +79,7 @@ carries the new `profile.status_*` and maps to a member update plus a profile ch
 
 Form `presence=auto|away`.
 
-## Do not disturb (`dnd.info`, `dnd.teamInfo`, `dnd.setSnooze`, `dnd.endSnooze`)
+## Do not disturb (`dnd.info`, `dnd.teamInfo`, `dnd.setSnooze`, `dnd.endSnooze`, `dnd.endDnd`)
 
 - `dnd.info` (no params, own state): `dnd_enabled`, `next_dnd_start_ts`,
   `next_dnd_end_ts`, `snooze_enabled`, `snooze_endtime`, `snooze_remaining`.
@@ -89,6 +89,9 @@ Form `presence=auto|away`.
 - `dnd.setSnooze`: form `num_minutes`. The answer carries only the snooze fields, so the
   provider reads `dnd.info` afterwards for the schedule.
 - `dnd.endSnooze`: no params. `snooze_not_active` counts as success (already over).
+- `dnd.endDnd`: no params, answers `ok`. Ends the session of the notification schedule that
+  runs now; the schedule stays. Resume sends it after `dnd.endSnooze` when `dnd.info` still
+  says quiet (documented method, not captured).
 - Frames `dnd_updated` (own; `user` may be absent and is then the signed-in user) and
   `dnd_updated_user` carry `dnd_status`; both map to `DndChanged`.
 

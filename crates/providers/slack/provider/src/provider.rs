@@ -2396,6 +2396,16 @@ impl ChatProvider for SlackProvider {
                 Err(ApiError::Slack { ref error, .. }) if error == "snooze_not_active" => {}
                 Err(e) => return Err(self.sh.fail(&e)),
             }
+            let status = map_dnd(&self.sh.client.dnd_info().await.or_fail(&self.sh)?);
+            let now = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |d| d.as_secs() as i64);
+            if !status.active(now) {
+                return Ok(status);
+            }
+            // Still quiet: the user's notification schedule, which is no
+            // snooze. "Resume" means notifications now, so end this session.
+            self.sh.client.dnd_end_session().await.or_fail(&self.sh)?;
             let d = self.sh.client.dnd_info().await.or_fail(&self.sh)?;
             Ok(map_dnd(&d))
         })

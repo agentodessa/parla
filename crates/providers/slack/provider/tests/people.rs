@@ -287,6 +287,43 @@ async fn dnd_and_snooze_and_end() {
     assert!(!d.enabled && d.snooze_until.is_none());
 }
 
+/// Quiet because of the notification schedule, not a snooze: Resume ends the
+/// session that runs now and reports the next one.
+#[tokio::test]
+async fn resume_ends_a_scheduled_quiet_session() {
+    let server = MockServer::start().await;
+    let p = started(&server).await;
+    mount(&server, "dnd.endSnooze", &fx("dnd/end_not_active.json")).await;
+    let info = |start: i64, end: i64| {
+        json(&format!(
+            r#"{{"ok":true,"dnd_enabled":true,"next_dnd_start_ts":{start},"next_dnd_end_ts":{end},"snooze_enabled":false}}"#
+        ))
+    };
+    // The first read is inside the session, the one after `dnd.endDnd` is not.
+    Mock::given(method("POST"))
+        .and(path("/api/dnd.info"))
+        .respond_with(info(1_700_000_000, 4_000_000_000))
+        .up_to_n_times(1)
+        .expect(1)
+        .mount(&server)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/api/dnd.info"))
+        .respond_with(info(4_000_050_000, 4_000_080_000))
+        .expect(1)
+        .mount(&server)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/api/dnd.endDnd"))
+        .respond_with(json(&fx("people/ok.json")))
+        .expect(1)
+        .mount(&server)
+        .await;
+    let d = p.end_snooze().await.unwrap();
+    assert!(!d.active(3_999_999_999), "{d:?}");
+    assert_eq!(d.next_start, Some(4_000_050_000), "the schedule stays");
+}
+
 #[tokio::test]
 async fn dnd_users_maps_and_refuses_too_many() {
     let server = MockServer::start().await;

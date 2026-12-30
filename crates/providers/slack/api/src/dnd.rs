@@ -83,4 +83,13 @@ impl WebClient {
         self.call_write(method::DND_END_SNOOZE, &[], Priority::User)
             .await
     }
+
+    /// `dnd.endDnd`: ends the scheduled do-not-disturb session that runs now
+    /// (the notification schedule itself stays). The answer is only `ok`.
+    pub async fn dnd_end_session(&self) -> Result<(), ApiError> {
+        let _: DndRaw = self
+            .call_write(method::DND_END_DND, &[], Priority::User)
+            .await?;
+        Ok(())
+    }
 }
