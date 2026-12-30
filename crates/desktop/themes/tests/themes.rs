@@ -119,6 +119,10 @@ fn parla_tokens_fall_back(cx: &mut TestAppContext) {
     assert_eq!(tokens.sidebar_hover, tokens.sidebar_text.opacity(0.07));
     assert_eq!(tokens.sidebar_muted, tokens.sidebar_text.opacity(0.65));
     assert_eq!(tokens.sidebar_text_strong, tokens.sidebar_text);
+    assert_eq!(tokens.sidebar_selected, tokens.sidebar_active);
+    assert_eq!(tokens.sidebar_selected_text, tokens.sidebar_text_strong);
+    assert_eq!(tokens.sidebar_badge, theme.status().error);
+    assert_eq!(tokens.sidebar_badge_text, tokens.danger_text);
     assert_eq!(tokens.signal, c.text_accent);
     assert_eq!(tokens.signal_text, c.text_accent);
     assert_eq!(tokens.signal_soft, c.text_accent.opacity(0.14));

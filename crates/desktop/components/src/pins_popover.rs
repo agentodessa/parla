@@ -133,7 +133,7 @@ impl<S: CollectionsSource + 'static> Render for PinsPopover<S> {
                                     &p.author,
                                     cx.theme(),
                                     themes::metrics::LAYOUT_AVATAR_MD,
-                                    None,
+                                    p.avatar.as_ref(),
                                 )
                             }))
                             .child(div().flex_1().min_w_0().child(row_shell(

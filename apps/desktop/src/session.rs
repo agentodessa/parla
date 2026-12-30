@@ -2172,10 +2172,8 @@ impl WorkspaceSession {
         let clock = self.settings(cx).messages.clock;
         let tz = jiff::tz::TimeZone::system();
         let l = i18n::gpui::localizer(cx);
-        let author = author_name(
-            m.author.as_ref().and_then(|u| self.state.members.get(u)),
-            &l,
-        );
+        let member = m.author.as_ref().and_then(|u| self.state.members.get(u));
+        let author = author_name(member, &l);
         SearchRow::message(
             m.id.clone(),
             self.conversation_label(&m.id.conversation),
@@ -2190,6 +2188,7 @@ impl WorkspaceSession {
                     .map(|n| n.to_string())
             }),
         )
+        .with_author(member)
     }
 
     /// `#name` for channels, the plain name otherwise.
@@ -2224,6 +2223,7 @@ impl WorkspaceSession {
             target: SearchTarget::Conversation(c.id.clone()),
             conversation: "".into(),
             author: "".into(),
+            avatar: None,
             time: "".into(),
             snippet: snippet.into(),
         }
@@ -2357,15 +2357,17 @@ impl WorkspaceSession {
                                         .into_iter()
                                         .filter_map(|h| {
                                             let (c, t) = (h.conversation?, h.ts?);
-                                            Some(SearchRow::message(
+                                            let author = h
+                                                .author
+                                                .as_ref()
+                                                .and_then(|u| s.state.members.get(u));
+                                            let row = SearchRow::message(
                                                 MessageId {
                                                     conversation: c.clone(),
                                                     ts: t.clone(),
                                                 },
                                                 s.conversation_label(&c),
-                                                h.author
-                                                    .as_ref()
-                                                    .and_then(|u| s.state.members.get(u))
+                                                author
                                                     .map(|m| m.display_name.to_string())
                                                     .unwrap_or_default(),
                                                 format_date_time(
@@ -2379,7 +2381,8 @@ impl WorkspaceSession {
                                                     .as_deref()
                                                     .unwrap_or(&h.file.name)
                                                     .to_string(),
-                                            ))
+                                            );
+                                            Some(row.with_author(author))
                                         })
                                         .collect();
                                 }
@@ -4938,6 +4941,10 @@ impl SidebarSource for WorkspaceSession {
     fn drafts_entry(&self) -> Option<usize> {
         let n = self.drafts.len();
         (n > 0).then_some(n)
+    }
+
+    fn activity_entry(&self) -> bool {
+        true
     }
 
     fn people_entry(&self) -> bool {

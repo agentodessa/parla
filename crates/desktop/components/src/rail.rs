@@ -213,8 +213,9 @@ pub struct RailActions {
     pub context: ContextFn,
     /// The add-workspace entry.
     pub add: AddFn,
-    /// The "All unreads", "All mentions" and "All scheduled" entries.
-    pub aggregate: AggregateFn,
+    /// The "All unreads", "All mentions" and "All scheduled" entries above the
+    /// workspaces; `None` leaves them out (the sidebar has an Activity row).
+    pub aggregate: Option<AggregateFn>,
     /// The cross-workspace view shown now, if any.
     pub aggregate_open: Option<AggregateKind>,
     /// The Settings button at the bottom: opens the Settings window.
@@ -498,7 +499,7 @@ fn aggregate_label(kind: AggregateKind, l: &i18n::Localizer) -> String {
 }
 
 /// The three cross-workspace entries above the workspaces.
-fn aggregate_entries(actions: &RailActions, cx: &App) -> AnyElement {
+fn aggregate_entries(actions: &RailActions, aggregate: &AggregateFn, cx: &App) -> AnyElement {
     let tokens = parla_tokens(cx.theme());
     let mut col = div()
         .flex()
@@ -526,7 +527,7 @@ fn aggregate_entries(actions: &RailActions, cx: &App) -> AnyElement {
             "rail-all-scheduled",
         ),
     ] {
-        let on = actions.aggregate.clone();
+        let on = aggregate.clone();
         let open = actions.aggregate_open == Some(kind);
         col = col.child(
             div()
@@ -587,7 +588,11 @@ pub fn render_rail_moving(
     cx: &App,
 ) -> Vec<AnyElement> {
     let tokens = parla_tokens(cx.theme());
-    let mut out = vec![aggregate_entries(actions, cx)];
+    let mut out: Vec<AnyElement> = actions
+        .aggregate
+        .iter()
+        .map(|on| aggregate_entries(actions, on, cx))
+        .collect();
     // The list's measured height from the last frame, read once.
     let height = f32::from(actions.scroll.handle.bounds().size.height).round() as i32;
     for item in items {
@@ -596,7 +601,7 @@ pub fn render_rail_moving(
             RailItem::Org { children, .. } => children.iter().find(|w| w.active).map(|w| &w.key),
         };
         if let Some(key) = active {
-            // Child 0 of the list is the aggregate block.
+            // The aggregate block, when there is one, is child 0 of the list.
             let at = out.len();
             let mut seen = actions.scroll.seen.borrow_mut();
             if seen.as_ref().is_none_or(|(k, h)| k != key || *h != height) {

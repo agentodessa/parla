@@ -2647,6 +2647,7 @@ impl RootView {
                     this.open_in_split(c.clone(), window, cx)
                 }
                 components::SidebarEvent::QuickSwitch => this.open_quick_switcher(window, cx),
+                components::SidebarEvent::Activity => this.toggle_activity(window, cx),
                 components::SidebarEvent::NewMessage => {
                     this.open_switcher(components::SwitchScope::Compose, window, cx)
                 }
@@ -3574,6 +3575,21 @@ impl RootView {
     /// The open cross-workspace view's kind, if any.
     pub fn aggregate_kind(&self) -> Option<AggregateKind> {
         self.aggregate.as_ref().map(|a| a.kind)
+    }
+
+    /// The sidebar's Activity row: opens the view on its first tab (the feed,
+    /// or Unreads without one), or closes it whichever tab shows.
+    fn toggle_activity(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.aggregate.is_some() {
+            return self.close_aggregate(window, cx);
+        }
+        use components::AggregateSource as _;
+        let kind = if self.workspaces.read(cx).has_activity(cx) {
+            AggregateKind::Activity
+        } else {
+            AggregateKind::Unreads
+        };
+        self.open_aggregate(kind, window, cx);
     }
 
     /// Opens a cross-workspace view over the window; asking for the open one
@@ -8052,7 +8068,7 @@ impl RootView {
                 // Built once: the callbacks hold the root weakly (no cycle), so a
                 // redraw allocates none of them.
                 let (w, id) = (self.workspaces.clone(), self.window_id);
-                let (a, b, c) = (me.downgrade(), me.downgrade(), me.downgrade());
+                let (a, b) = (me.downgrade(), me.downgrade());
                 RailActions {
                     scroll: Default::default(),
                     a11y: false,
@@ -8069,10 +8085,8 @@ impl RootView {
                     add: std::rc::Rc::new(move |window, cx| {
                         b.update(cx, |this, cx| this.add_workspace(window, cx)).ok();
                     }),
-                    aggregate: std::rc::Rc::new(move |kind, window, cx| {
-                        c.update(cx, |this, cx| this.open_aggregate(kind, window, cx))
-                            .ok();
-                    }),
+                    // The rail switches workspaces and nothing else.
+                    aggregate: None,
                     aggregate_open: None,
                     settings: Some(std::rc::Rc::new(|_, cx| {
                         crate::app_state::open_settings(cx)
@@ -8082,7 +8096,12 @@ impl RootView {
                 }
             })
             .clone();
-        actions.aggregate_open = self.aggregate_kind();
+        if let Some(ready) = &self.ready {
+            let open = self.aggregate.is_some();
+            ready
+                .sidebar
+                .update(cx, |s, cx| s.set_activity_open(open, cx));
+        }
         actions.a11y = window.is_a11y_active();
         actions.me = rail_me;
         actions.live_call = cx

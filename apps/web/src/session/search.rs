@@ -159,6 +159,7 @@ impl WebSession {
                         target: SearchTarget::Conversation(c.id.clone()),
                         conversation: "".into(),
                         author: "".into(),
+                        avatar: None,
                         time: "".into(),
                         snippet: self.conversation_label(&c.id).into(),
                     })

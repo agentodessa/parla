@@ -294,7 +294,7 @@ impl<S: AggregateSource + 'static> AggregateView<S> {
                         &author,
                         theme,
                         m::LAYOUT_AVATAR_MD,
-                        None,
+                        p.avatar.as_ref(),
                     ))
                     .child(
                         div()

@@ -126,7 +126,8 @@ fn row_menu_and_submenu(cx: &mut VisualTestContext) -> (Bounds<Pixels>, Bounds<P
 async fn a_row_menu_and_its_submenu_open_past_the_window(cx: &mut TestAppContext) {
     let _dir = init(cx);
     let cx = start(cx).await;
-    let window = size(px(400.), px(300.));
+    // Room for the pinned rows and one conversation row under them.
+    let window = size(px(400.), px(330.));
     cx.simulate_resize(window);
     let screen = Bounds::new(point(px(-200.), px(-200.)), size(px(1600.), px(1000.)));
     cx.update(|w, _| w.simulate_popup_room(Some(screen)));

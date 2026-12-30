@@ -728,6 +728,7 @@ fn later(
         preview: Preview {
             message,
             author: "Ana".into(),
+            avatar: None,
             text: format!("saved {t}"),
             time: String::new(),
             loading: false,

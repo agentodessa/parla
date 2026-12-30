@@ -126,8 +126,8 @@ pub(crate) fn sidebar_pill(cx: &App) -> Div {
         ))
         .px(metrics::SPACE_3)
         .rounded(metrics::radius_full())
-        .bg(cx.theme().status().error)
-        .text_color(tokens.danger_text)
+        .bg(tokens.sidebar_badge)
+        .text_color(tokens.sidebar_badge_text)
         .text_size(metrics::font_size_xs())
         .font_weight(metrics::font_weight_bold())
 }

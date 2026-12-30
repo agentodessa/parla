@@ -1810,7 +1810,7 @@ impl Render for Stage {
                         activate: std::rc::Rc::new(|_, _, _| {}),
                         context: std::rc::Rc::new(|_, _, _, _| {}),
                         add: std::rc::Rc::new(|_, _| {}),
-                        aggregate: std::rc::Rc::new(|_, _, _| {}),
+                        aggregate: None,
                         aggregate_open: None,
                         settings: c
                             .me

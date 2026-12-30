@@ -9039,6 +9039,7 @@ fn all_unreads_later() -> Scenario {
         preview: components::Preview {
             message: mid("C9", t),
             author: who.to_string().into(),
+            avatar: None,
             text: text.to_string(),
             time: String::new(),
             loading: false,

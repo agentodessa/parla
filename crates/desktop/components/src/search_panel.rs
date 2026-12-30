@@ -97,6 +97,8 @@ pub struct SearchRow {
     pub target: SearchTarget,
     pub conversation: SharedString,
     pub author: SharedString,
+    /// The author's picture (initials while it loads and when there is none).
+    pub avatar: Option<domain::ImageRef>,
     pub time: SharedString,
     pub snippet: SharedString,
 }
@@ -114,9 +116,18 @@ impl SearchRow {
             target: SearchTarget::Message(id),
             conversation: conversation.into(),
             author: author.into(),
+            avatar: None,
             time: time.into(),
             snippet: snippet.into(),
         }
+    }
+
+    /// The row with its author's picture.
+    pub fn with_author(mut self, author: Option<&Member>) -> Self {
+        self.avatar = author
+            .and_then(|m| m.avatar_for(themes::metrics::LAYOUT_MSG_AVATAR.as_f32()))
+            .cloned();
+        self
     }
 }
 
@@ -142,6 +153,7 @@ fn person_row(
         target: SearchTarget::Person(m.id.clone()),
         conversation: SharedString::default(),
         author,
+        avatar: None,
         time: SharedString::default(),
         snippet,
     };
@@ -1410,7 +1422,7 @@ impl<S: SearchSource + 'static> SearchPanel<S> {
             lines = vec![PreviewLine {
                 id: id.clone(),
                 author: row.author.clone(),
-                avatar: None,
+                avatar: row.avatar.clone(),
                 time: row.time.clone(),
                 text: row.snippet.clone(),
                 mention: false,
@@ -2097,7 +2109,7 @@ impl<S: SearchSource + 'static> Render for SearchPanel<S> {
                                     &row.author,
                                     &theme,
                                     m::LAYOUT_MSG_AVATAR,
-                                    None,
+                                    row.avatar.as_ref(),
                                 )),
                         )
                     })

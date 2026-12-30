@@ -300,26 +300,44 @@ fn default_keymaps_bind_all_unreads() {
 }
 
 #[gpui::test]
-async fn rail_entries_open_each_view_and_toggle(cx: &mut TestAppContext) {
+async fn the_sidebars_activity_row_opens_and_closes_the_view(cx: &mut TestAppContext) {
     let e = env(cx, "{}");
     let (view, cx) = view(cx, &e);
-    for (sel, kind) in [
-        ("rail-all-unreads", AggregateKind::Unreads),
-        ("rail-all-mentions", AggregateKind::Mentions),
-        ("rail-all-scheduled", AggregateKind::Scheduled),
+    for gone in [
+        "rail-all-unreads",
+        "rail-all-mentions",
+        "rail-all-scheduled",
     ] {
-        let b = cx
-            .debug_bounds(sel)
-            .unwrap_or_else(|| panic!("{sel} is drawn"));
-        cx.simulate_click(b.center(), gpui::Modifiers::none());
-        settle_visual(cx);
-        assert_eq!(view.read_with(cx, |v, _| v.aggregate_kind()), Some(kind));
+        assert!(cx.debug_bounds(gone).is_none(), "{gone} left the rail");
     }
-    // Clicking the open one again closes it.
-    let b = cx.debug_bounds("rail-all-scheduled").unwrap();
-    cx.simulate_click(b.center(), gpui::Modifiers::none());
+    let click = |cx: &mut gpui::VisualTestContext| {
+        // Looked up each time: the rows move as the workspace loads.
+        cx.update(|w, cx| w.draw(cx).clear(cx));
+        let row = cx.debug_bounds("sidebar-activity").expect("the row");
+        cx.simulate_click(row.center(), gpui::Modifiers::none());
+        settle_visual(cx);
+    };
+    let selected = |cx: &mut gpui::VisualTestContext| {
+        view.read_with(cx, |v, cx| {
+            v.sidebar().map(|s| s.read(cx).selected_row().is_some())
+        })
+    };
+    let before = selected(cx);
+    click(cx);
+    let kind = view.read_with(cx, |v, _| v.aggregate_kind());
+    assert!(
+        matches!(kind, Some(AggregateKind::Activity | AggregateKind::Unreads)),
+        "{kind:?}"
+    );
+    assert_eq!(selected(cx), Some(false), "the row holds the selection");
+    // From another of its tabs too, the row closes the view.
+    view.update_in(cx, |v, w, cx| {
+        v.open_aggregate(AggregateKind::Mentions, w, cx)
+    });
     settle_visual(cx);
+    click(cx);
     assert_eq!(view.read_with(cx, |v, _| v.aggregate_kind()), None);
+    assert_eq!(selected(cx), before);
 }
 
 #[gpui::test]

@@ -82,6 +82,8 @@ pub enum CollectionEvent {
 pub struct Preview {
     pub message: MessageId,
     pub author: SharedString,
+    /// The author's picture (initials while it loads and when there is none).
+    pub avatar: Option<domain::ImageRef>,
     pub text: String,
     pub time: String,
     /// The message is still being fetched.
@@ -130,9 +132,13 @@ pub fn preview<S: CollectionsSource + ?Sized>(
                 cache.text.borrow_mut().put(key, text.clone());
                 text
             });
+            let author = m.author.as_ref().and_then(|u| s.member(u));
             Preview {
                 message: id.clone(),
-                author: author_name(m.author.as_ref().and_then(|u| s.member(u)), l),
+                author: author_name(author, l),
+                avatar: author
+                    .and_then(|m| m.avatar_for(themes::metrics::LAYOUT_AVATAR_MD.as_f32()))
+                    .cloned(),
                 text: text.to_string(),
                 time,
                 loading: false,
@@ -141,6 +147,7 @@ pub fn preview<S: CollectionsSource + ?Sized>(
         None => Preview {
             message: id.clone(),
             author: SharedString::default(),
+            avatar: None,
             text: t!(l, "collections-loading-message").into_owned(),
             time,
             loading: true,

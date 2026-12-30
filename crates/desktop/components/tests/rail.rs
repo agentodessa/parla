@@ -208,7 +208,7 @@ impl gpui::Render for RailHost {
             activate: std::rc::Rc::new(|_, _, _| {}),
             context: std::rc::Rc::new(|_, _, _, _| {}),
             add: std::rc::Rc::new(|_, _| {}),
-            aggregate: std::rc::Rc::new(|_, _, _| {}),
+            aggregate: Some(std::rc::Rc::new(|_, _, _| {})),
             aggregate_open: None,
             settings: None,
             me: None,
@@ -314,7 +314,7 @@ impl gpui::Render for ShortRail {
             activate: std::rc::Rc::new(|_, _, _| {}),
             context: std::rc::Rc::new(|_, _, _, _| {}),
             add: std::rc::Rc::new(|_, _| {}),
-            aggregate: std::rc::Rc::new(|_, _, _| {}),
+            aggregate: Some(std::rc::Rc::new(|_, _, _| {})),
             aggregate_open: None,
             settings: self
                 .full
@@ -383,7 +383,7 @@ impl gpui::Render for SelfRail {
             activate: std::rc::Rc::new(|_, _, _| {}),
             context: std::rc::Rc::new(|_, _, _, _| {}),
             add: std::rc::Rc::new(|_, _| {}),
-            aggregate: std::rc::Rc::new(|_, _, _| {}),
+            aggregate: Some(std::rc::Rc::new(|_, _, _| {})),
             aggregate_open: None,
             settings: Some(std::rc::Rc::new(move |_, _| {
                 a.borrow_mut().push("settings")

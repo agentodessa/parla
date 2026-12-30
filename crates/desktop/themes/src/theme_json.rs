@@ -205,6 +205,10 @@ fn build_theme(raw: RawTheme) -> Theme {
         sidebar_hover: color(t, "sidebar_hover"),
         sidebar_muted: color(t, "sidebar_muted"),
         sidebar_text_strong: color(t, "sidebar_text_strong"),
+        sidebar_selected: color(t, "sidebar_selected"),
+        sidebar_selected_text: color(t, "sidebar_selected_text"),
+        sidebar_badge: color(t, "sidebar_badge"),
+        sidebar_badge_text: color(t, "sidebar_badge_text"),
         signal: color(t, "signal"),
         signal_text: color(t, "signal_text"),
         signal_soft: color(t, "signal_soft"),
@@ -345,6 +349,10 @@ pub fn color_entries(theme: &Theme) -> Vec<(&'static str, Hsla)> {
         ("parla.sidebar_hover", t.sidebar_hover),
         ("parla.sidebar_muted", t.sidebar_muted),
         ("parla.sidebar_text_strong", t.sidebar_text_strong),
+        ("parla.sidebar_selected", t.sidebar_selected),
+        ("parla.sidebar_selected_text", t.sidebar_selected_text),
+        ("parla.sidebar_badge", t.sidebar_badge),
+        ("parla.sidebar_badge_text", t.sidebar_badge_text),
         ("parla.signal", t.signal),
         ("parla.signal_text", t.signal_text),
         ("parla.signal_soft", t.signal_soft),
@@ -438,6 +446,14 @@ type IsSet = fn(&ParlaOverrides) -> bool;
 /// being listed here; `opacity` strengths are written only when set anyway.
 const FOLLOWS_BASE: &[(&str, IsSet)] = &[
     ("parla.on_success", |o| o.on_success.is_some()),
+    ("parla.sidebar_selected", |o| o.sidebar_selected.is_some()),
+    ("parla.sidebar_selected_text", |o| {
+        o.sidebar_selected_text.is_some()
+    }),
+    ("parla.sidebar_badge", |o| o.sidebar_badge.is_some()),
+    ("parla.sidebar_badge_text", |o| {
+        o.sidebar_badge_text.is_some()
+    }),
     ("parla.selection_background", |o| {
         o.selection_background.is_some()
     }),

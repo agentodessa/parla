@@ -7,7 +7,9 @@ use crate::badge_motion::{BadgeChange, BadgeMotion, LabelMotion, Look, row_label
 use crate::conversation_menu::level_mark;
 use crate::icon::IconName;
 use domain::sidebar::{NavRow, Presence, SectionTitle, SidebarQuery};
-use domain::{Conversation, ConversationId, ConversationKind, NotifyLevel, WorkspaceState};
+use domain::{
+    Conversation, ConversationId, ConversationKind, ImageRef, NotifyLevel, WorkspaceState,
+};
 use gpui::{
     App, Context, Entity, FocusHandle, Focusable, IntoElement, KeyBinding, MouseButton,
     MouseDownEvent, Render, SharedString, UniformListScrollHandle, Window, actions, div,
@@ -235,6 +237,9 @@ pub enum SidebarRow {
         /// A direct message's peer is active (`Some(true)`) or away; `None`
         /// for other kinds and while unknown (no dot).
         presence: Option<bool>,
+        /// A direct message's peer's picture; `None` for other kinds and for
+        /// a peer without one (the row shows initials).
+        avatar: Option<ImageRef>,
         /// A group's other members (the count on its avatar); 0 for others.
         members: u32,
         /// A live call is live here: the number of people in it.
@@ -309,6 +314,11 @@ pub trait SidebarSource {
     fn open_drafts(&mut self, _cx: &mut App) {}
     /// The "People" entry is shown (the host has a People directory).
     fn people_entry(&self) -> bool {
+        false
+    }
+    /// The "Activity" entry is shown (the host has the Activity view: unreads,
+    /// mentions and the provider's feed); a click emits [`SidebarEvent::Activity`].
+    fn activity_entry(&self) -> bool {
         false
     }
     /// Opens the workspace's People directory.
@@ -387,6 +397,8 @@ pub enum SidebarEvent {
     OpenInSplit(ConversationId),
     /// The "Jump or search" field: the host opens the quick switcher.
     QuickSwitch,
+    /// The "Activity" row: the host opens or closes the Activity view.
+    Activity,
     /// The New message button: the host asks where to write, then focuses
     /// that composer.
     NewMessage,
@@ -462,6 +474,13 @@ fn row(
             .as_ref()
             .and_then(|p| crate::status_mark::StatusMark::of_user(state, p)),
         presence: r.presence.map(|p| p == Presence::Active),
+        avatar: r
+            .peer
+            .as_ref()
+            .filter(|_| r.kind == ConversationKind::Direct)
+            .and_then(|p| state.members.get(p))
+            .and_then(|m| m.avatar_for(themes::metrics::LAYOUT_AVATAR_2XS.as_f32()))
+            .cloned(),
         id: r.id,
         kind: r.kind,
         unread: r.unread,
@@ -666,6 +685,9 @@ pub struct Sidebar<S: SidebarSource + 'static> {
     later: Option<usize>,
     /// The "Drafts" entry's count, or `None` when it is hidden.
     drafts: Option<usize>,
+    /// The "Activity" entry is shown, and whether its view is open.
+    activity: bool,
+    activity_open: bool,
     /// The "People" entry is shown.
     people: bool,
     /// The "Files" entry is shown.
@@ -821,7 +843,16 @@ fn quick_link(
             .child(
                 crate::icon::Icon::new(icon)
                     .size(themes::metrics::ICON_SIZE_MD)
-                    .color(tokens.sidebar_muted),
+                    .color(
+                        if selected
+                            && !outlined
+                            && tokens.sidebar_selected_text != tokens.sidebar_text_strong
+                        {
+                            tokens.sidebar_selected_text
+                        } else {
+                            tokens.sidebar_muted
+                        },
+                    ),
             )
             .child(label),
         )
@@ -836,17 +867,21 @@ fn quick_link_tone(
     tokens: &themes::ParlaTokens,
 ) -> gpui::Div {
     if selected {
-        d.text_color(tokens.sidebar_text_strong)
-            .font_weight(if outlined {
-                themes::metrics::font_weight_bold()
-            } else {
-                themes::metrics::font_weight_semibold()
-            })
-            .when(outlined, |d| {
-                d.border(themes::metrics::BORDER_WIDTH_STRONG)
-                    .border_color(tokens.sidebar_text_strong)
-            })
-            .when(!outlined, |d| d.bg(tokens.sidebar_active))
+        d.text_color(if outlined {
+            tokens.sidebar_text_strong
+        } else {
+            tokens.sidebar_selected_text
+        })
+        .font_weight(if outlined {
+            themes::metrics::font_weight_bold()
+        } else {
+            themes::metrics::font_weight_semibold()
+        })
+        .when(outlined, |d| {
+            d.border(themes::metrics::BORDER_WIDTH_STRONG)
+                .border_color(tokens.sidebar_text_strong)
+        })
+        .when(!outlined, |d| d.bg(tokens.sidebar_selected))
     } else {
         // High contrast reserves the outline so selecting does not shift.
         d.text_color(tokens.sidebar_text)
@@ -908,6 +943,7 @@ impl<S: SidebarSource + 'static> Sidebar<S> {
         let threads = session.read(cx).threads_entry();
         let later = session.read(cx).later_entry();
         let drafts = session.read(cx).drafts_entry();
+        let activity = session.read(cx).activity_entry();
         let people = session.read(cx).people_entry();
         let files = session.read(cx).files_entry();
         let connection = session.read(cx).connection(cx);
@@ -925,6 +961,8 @@ impl<S: SidebarSource + 'static> Sidebar<S> {
             threads,
             later,
             drafts,
+            activity,
+            activity_open: false,
             people,
             files,
             open_view: None,
@@ -1031,6 +1069,15 @@ impl<S: SidebarSource + 'static> Sidebar<S> {
         }
     }
 
+    /// The Activity view opened over the chat, or closed: its row is selected
+    /// while it shows.
+    pub fn set_activity_open(&mut self, open: bool, cx: &mut Context<Self>) {
+        if self.activity_open != open {
+            self.activity_open = open;
+            cx.notify();
+        }
+    }
+
     /// The view whose row is selected, if any.
     pub fn open_view(&self) -> Option<SidebarView> {
         self.open_view
@@ -1038,7 +1085,7 @@ impl<S: SidebarSource + 'static> Sidebar<S> {
 
     /// The conversation row drawn as selected: none while a view is open.
     pub fn selected_row(&self) -> Option<&ConversationId> {
-        if self.open_view.is_some() {
+        if self.open_view.is_some() || self.activity_open {
             return None;
         }
         self.rows.iter().find_map(|r| match r {
@@ -1343,6 +1390,7 @@ impl<S: SidebarSource + 'static> Sidebar<S> {
         let threads = self.session.read(cx).threads_entry();
         let later = self.session.read(cx).later_entry();
         let drafts = self.session.read(cx).drafts_entry();
+        let activity = self.session.read(cx).activity_entry();
         let people = self.session.read(cx).people_entry();
         let files = self.session.read(cx).files_entry();
         let connection = self.session.read(cx).connection(cx);
@@ -1364,6 +1412,7 @@ impl<S: SidebarSource + 'static> Sidebar<S> {
             && threads == self.threads
             && later == self.later
             && drafts == self.drafts
+            && activity == self.activity
             && people == self.people
             && files == self.files
             && connection == self.connection
@@ -1380,6 +1429,7 @@ impl<S: SidebarSource + 'static> Sidebar<S> {
         self.threads = threads;
         self.later = later;
         self.drafts = drafts;
+        self.activity = activity;
         self.people = people;
         self.files = files;
         self.connection = connection;
@@ -2074,6 +2124,7 @@ impl<S: SidebarSource + 'static> Sidebar<S> {
                     draft,
                     level,
                     presence,
+                    avatar,
                     members: _,
                     live_call,
                     status: peer_status,
@@ -2081,7 +2132,7 @@ impl<S: SidebarSource + 'static> Sidebar<S> {
                 } => {
                     let cursor = ring_ix == Some(ix);
                     // A view open in the centre column holds the selection.
-                    let selected = &(*selected && self.open_view.is_none());
+                    let selected = &(*selected && self.open_view.is_none() && !self.activity_open);
                     let in_section = self
                         .row_section
                         .get(ix)
@@ -2089,8 +2140,25 @@ impl<S: SidebarSource + 'static> Sidebar<S> {
                         .unwrap_or(SidebarSection::Channels);
                     // Selected and unread rows read strong; muted ones recede.
                     let strong = *selected || (*unread && !*muted);
+                    // A filled selected row has its own ground and text.
+                    let filled = *selected && !outlined;
+                    let strong_fg = if filled {
+                        tokens.sidebar_selected_text
+                    } else {
+                        tokens.sidebar_text_strong
+                    };
+                    let quiet_fg = if filled && strong_fg != tokens.sidebar_text_strong {
+                        strong_fg.opacity(theme.colors().opacity.receded.unwrap_or(0.75))
+                    } else {
+                        tokens.sidebar_muted
+                    };
+                    let row_ground = if filled {
+                        tokens.sidebar_selected
+                    } else {
+                        tokens.sidebar_background
+                    };
                     let fg = match row_tone(*selected, *unread, *muted) {
-                        RowTone::Strong => tokens.sidebar_text_strong,
+                        RowTone::Strong => strong_fg,
                         RowTone::Muted => tokens.sidebar_muted,
                         RowTone::Normal => tokens.sidebar_text,
                     };
@@ -2125,8 +2193,12 @@ impl<S: SidebarSource + 'static> Sidebar<S> {
                                 },
                             )
                         })
-                        .when((*selected && !outlined) || cursor, |d| {
-                            d.bg(tokens.sidebar_active)
+                        .when(filled || cursor, |d| {
+                            d.bg(if filled {
+                                tokens.sidebar_selected
+                            } else {
+                                tokens.sidebar_active
+                            })
                         })
                         // Keyboard cursor: the focus ring, inside the row.
                         .when(cursor, |d| d.shadow(crate::controls::ring(theme.colors())))
@@ -2188,11 +2260,7 @@ impl<S: SidebarSource + 'static> Sidebar<S> {
                                         .child(
                                             crate::icon::Icon::new(icon)
                                                 .size(themes::metrics::ICON_SIZE_MD)
-                                                .color(if strong {
-                                                    tokens.sidebar_text_strong
-                                                } else {
-                                                    tokens.sidebar_muted
-                                                }),
+                                                .color(if strong { strong_fg } else { quiet_fg }),
                                         ),
                                 )
                             },
@@ -2213,8 +2281,8 @@ impl<S: SidebarSource + 'static> Sidebar<S> {
                                         &theme,
                                         themes::metrics::LAYOUT_AVATAR_2XS,
                                         *presence,
-                                        (("sidebar-avatar-dot", ix), tokens.sidebar_background),
-                                        None,
+                                        (("sidebar-avatar-dot", ix), row_ground),
+                                        avatar.as_ref(),
                                         a11y,
                                     )
                                     .debug_selector(|| format!("sidebar-avatar-{ix}")),
@@ -2260,11 +2328,7 @@ impl<S: SidebarSource + 'static> Sidebar<S> {
                             themes::metrics::ICON_SIZE_SM,
                             // Same tone as the leading hash: strong on the
                             // selected or unread row.
-                            if strong {
-                                tokens.sidebar_text_strong
-                            } else {
-                                tokens.sidebar_muted
-                            },
+                            if strong { strong_fg } else { quiet_fg },
                         ));
                     }
                     if *draft {
@@ -2275,7 +2339,7 @@ impl<S: SidebarSource + 'static> Sidebar<S> {
                                 .child(
                                     crate::icon::Icon::new(SidebarView::Drafts.icon())
                                         .size(themes::metrics::ICON_SIZE_SM)
-                                        .color(tokens.sidebar_muted),
+                                        .color(quiet_fg),
                                 ),
                         );
                     }
@@ -2796,6 +2860,23 @@ impl<S: SidebarSource + 'static> Render for Sidebar<S> {
                     this.session.update(cx, |s, cx| s.open_drafts(cx));
                 }))
         });
+        let activity = self.activity.then(|| {
+            crate::controls::on_activate(
+                quick_link(
+                    "sidebar-activity",
+                    IconName::Inbox,
+                    t!(cx, "aggregate-activity-title").into_owned().into(),
+                    self.activity_open,
+                    row_h,
+                    outlined,
+                    a11y,
+                    &tokens,
+                    &colors,
+                ),
+                cx,
+                |_, _, cx| cx.emit(SidebarEvent::Activity),
+            )
+        });
         // "People" and "Files" with their icons, tab stops that Enter and Space open.
         let people = self.people.then(|| {
             crate::controls::on_activate(
@@ -2891,7 +2972,8 @@ impl<S: SidebarSource + 'static> Render for Sidebar<S> {
                 )
                 .child(label.into_owned())
         });
-        let pinned_rows = entry.is_some()
+        let pinned_rows = activity.is_some()
+            || entry.is_some()
             || reminders.is_some()
             || threads.is_some()
             || later.is_some()
@@ -2932,6 +3014,7 @@ impl<S: SidebarSource + 'static> Render for Sidebar<S> {
                             .border_b_1()
                             .border_color(tokens.sidebar_border)
                     })
+                    .children(activity)
                     .children(entry)
                     .children(reminders)
                     .children(threads)
@@ -3420,6 +3503,7 @@ mod tests {
                 draft: false,
                 level: NotifyLevel::Default,
                 presence: None,
+                avatar: None,
                 members: 0,
                 live_call: None,
                 status: None,

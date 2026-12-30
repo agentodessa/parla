@@ -977,6 +977,53 @@ fn direct_rows_carry_the_peers_presence() {
     assert_eq!(presence(&rows_for(&s, None), "D1"), Some(None));
 }
 
+/// A direct message row carries its peer's picture; a group and a channel
+/// carry none, even when the peer is set.
+#[test]
+fn a_direct_message_row_has_its_peers_picture() {
+    let url = domain::ImageRef::Web(Arc::from("https://avatars.example.test/ana.png"));
+    let uid = UserId(Arc::from("U1"));
+    let mut dm = conv("D1", ConversationKind::Direct, "ana");
+    dm.peer = Some(uid.clone());
+    let mut group = conv("G1", ConversationKind::Group, "ana, bob");
+    group.peer = Some(uid.clone());
+    let mut s = state(vec![
+        conv("C1", ConversationKind::Channel, "general"),
+        dm,
+        group,
+    ]);
+    s.members.insert(
+        uid.clone(),
+        Member {
+            id: uid,
+            display_name: Arc::from("Ana Reyes"),
+            real_name: Arc::from("Ana Reyes"),
+            handle: Arc::from(""),
+            is_bot: false,
+            deleted: false,
+            status: None,
+            title: None,
+            tz: None,
+            avatar: domain::Avatar::new(Some(url.clone()), Some(url.clone())),
+            ext: ProviderExt::none(),
+            external: false,
+            org: None,
+            details: None,
+        },
+    );
+    let pictures: Vec<_> = rows_for(&s, None)
+        .into_iter()
+        .filter_map(|r| match r {
+            SidebarRow::Conversation { id, avatar, .. } => Some((id.0.to_string(), avatar)),
+            _ => None,
+        })
+        .collect();
+    let of = |id: &str| pictures.iter().find(|(i, _)| i == id).expect(id).1.clone();
+    assert_eq!(of("D1"), Some(url));
+    assert_eq!(of("G1"), None);
+    assert_eq!(of("C1"), None);
+}
+
 #[gpui::test]
 fn channel_and_private_rows_draw_their_icon_and_dms_their_avatar(cx: &mut TestAppContext) {
     cx.update(|cx| {

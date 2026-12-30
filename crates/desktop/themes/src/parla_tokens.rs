@@ -150,6 +150,15 @@ pub struct ParlaTokens {
     pub sidebar_muted: Hsla,
     /// Active and unread sidebar text.
     pub sidebar_text_strong: Hsla,
+    /// Ground of the selected sidebar row; `sidebar_active` when unset.
+    pub sidebar_selected: Hsla,
+    /// Text of the selected sidebar row, for a ground `sidebar_text_strong`
+    /// does not read on (a light row on a dark sidebar).
+    pub sidebar_selected_text: Hsla,
+    /// Ground of a sidebar row's mention count; `status.error` when unset.
+    pub sidebar_badge: Hsla,
+    /// Text of a sidebar row's mention count; `danger_text` when unset.
+    pub sidebar_badge_text: Hsla,
     /// The signal colour: active marks, the new-messages line.
     pub signal: Hsla,
     /// Signal-coloured text on the surface.
@@ -346,6 +355,7 @@ pub(crate) fn resolve(
     let sidebar_background = o.sidebar_background.unwrap_or(colors.panel_background);
     let sidebar_text = o.sidebar_text.unwrap_or(colors.text);
     let sidebar_text_strong = o.sidebar_text_strong.unwrap_or(sidebar_text);
+    let sidebar_active = o.sidebar_active.unwrap_or(colors.element_selected);
     let presence_active = o.presence_active.unwrap_or(status.success);
     let text_subtle = o.text_subtle.unwrap_or(colors.text_muted);
     let success_hover = status.success.opacity(HOVER_FADE);
@@ -355,7 +365,7 @@ pub(crate) fn resolve(
     ParlaTokens {
         sidebar_background,
         sidebar_text,
-        sidebar_active: o.sidebar_active.unwrap_or(colors.element_selected),
+        sidebar_active,
         message_mention_background: o
             .message_mention_background
             .unwrap_or(colors.editor_document_highlight_read_background),
@@ -381,6 +391,13 @@ pub(crate) fn resolve(
         sidebar_hover: o.sidebar_hover.unwrap_or(sidebar_text.opacity(0.07)),
         sidebar_muted: o.sidebar_muted.unwrap_or(sidebar_text.opacity(0.65)),
         sidebar_text_strong,
+        sidebar_selected: o.sidebar_selected.unwrap_or(sidebar_active),
+        sidebar_selected_text: o.sidebar_selected_text.unwrap_or(sidebar_text_strong),
+        sidebar_badge: o.sidebar_badge.unwrap_or(status.error),
+        sidebar_badge_text: o
+            .sidebar_badge_text
+            .or(o.danger_text)
+            .unwrap_or_else(gpui::white),
         signal: o.signal.unwrap_or(colors.text_accent),
         signal_text: o.signal_text.unwrap_or(colors.text_accent),
         signal_soft: o.signal_soft.unwrap_or(colors.text_accent.opacity(0.14)),
