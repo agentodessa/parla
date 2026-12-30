@@ -74,6 +74,35 @@ async fn sends_form_token_cookie_origin_ua() {
     client(config(&server)).auth_test().await.unwrap();
 }
 
+fn brotli(body: &str) -> Vec<u8> {
+    let mut out = Vec::new();
+    let params = brotli::enc::BrotliEncoderParams::default();
+    brotli::BrotliCompress(&mut body.as_bytes(), &mut out, &params).unwrap();
+    out
+}
+
+#[tokio::test]
+async fn asks_for_a_compressed_reply_and_reads_it() {
+    let server = MockServer::start().await;
+    Mock::given(http_method("POST"))
+        .and(path("/api/auth.test"))
+        .and(|req: &Request| {
+            req.headers
+                .get("accept-encoding")
+                .and_then(|v| v.to_str().ok())
+                .is_some_and(|v| v.contains("br") && v.contains("gzip"))
+        })
+        .respond_with(
+            ResponseTemplate::new(200)
+                .insert_header("content-encoding", "br")
+                .set_body_bytes(brotli(&fixture("auth_test_ok.json"))),
+        )
+        .expect(1)
+        .mount(&server)
+        .await;
+    client(config(&server)).auth_test().await.unwrap();
+}
+
 #[tokio::test]
 async fn auth_test_parses() {
     let server = MockServer::start().await;

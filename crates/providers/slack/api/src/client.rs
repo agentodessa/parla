@@ -79,6 +79,9 @@ pub(crate) enum Retry {
 #[derive(Clone)]
 pub struct WebClient {
     pub(crate) http: reqwest::Client,
+    /// For file downloads: asks for no compression and never decodes a body, so a
+    /// file reaches the disk with the bytes the sender uploaded.
+    pub(crate) files: reqwest::Client,
     pub(crate) cfg: ClientConfig,
     pub(crate) token: std::sync::Arc<XoxcToken>,
     pub(crate) cookie: std::sync::Arc<SessionCookie>,
@@ -360,15 +363,18 @@ impl WebClient {
         token: XoxcToken,
         cookie: SessionCookie,
     ) -> Result<WebClient, ApiError> {
-        let http = reqwest::Client::builder()
-            .redirect(reqwest::redirect::Policy::none())
-            .connect_timeout(Duration::from_secs(10))
-            .timeout(cfg.timeout)
-            .build()
-            .map_err(transport)?;
+        let builder = || {
+            reqwest::Client::builder()
+                .redirect(reqwest::redirect::Policy::none())
+                .connect_timeout(Duration::from_secs(10))
+                .timeout(cfg.timeout)
+        };
+        let http = builder().build().map_err(transport)?;
+        let files = builder().no_brotli().no_gzip().build().map_err(transport)?;
         let limiter = std::sync::Arc::new(Limiter::new(cfg.limits));
         Ok(WebClient {
             http,
+            files,
             cfg,
             token: std::sync::Arc::new(token),
             cookie: std::sync::Arc::new(cookie),

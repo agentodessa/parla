@@ -59,6 +59,29 @@ async fn info_of(name: &str) -> slack_api::File {
         .unwrap()
 }
 
+/// A file whose own bytes are compressed must not be unpacked on the way to disk.
+#[tokio::test]
+async fn a_downloaded_file_keeps_its_bytes() {
+    let host = MockServer::start().await;
+    let body = b"not really brotli, kept as sent".to_vec();
+    Mock::given(method("GET"))
+        .and(path("/f"))
+        .and(|r: &Request| !r.headers.contains_key("accept-encoding"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .insert_header("content-encoding", "br")
+                .set_body_bytes(body.clone()),
+        )
+        .expect(1)
+        .mount(&host)
+        .await;
+    let got = client_for(&host, &[&host])
+        .fetch_private(&format!("{}/f", host.uri()), 100)
+        .await
+        .unwrap();
+    assert_eq!(got, body);
+}
+
 #[tokio::test]
 async fn info_collects_thumbs_and_renditions() {
     let img = info_of("info_image.json").await;

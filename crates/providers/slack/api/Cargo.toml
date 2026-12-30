@@ -27,7 +27,9 @@ serde_json = { workspace = true, features = ["raw_value"] }
 futures.workspace = true
 serde_path_to_error.workspace = true
 url = { workspace = true, features = ["serde"] }
-reqwest.workspace = true
+# Slack answers JSON compressed when asked: a page of users is about 12 times
+# smaller, a page of messages about 4 times.
+reqwest = { workspace = true, features = ["brotli", "gzip"] }
 bytes.workspace = true
 tokio = { workspace = true, features = ["fs", "io-util"] }
 redact = { path = "../../../core/redact" }
@@ -38,6 +40,7 @@ backon.workspace = true
 httpdate.workspace = true
 
 [dev-dependencies]
+brotli = "8"
 wiremock.workspace = true
 tempfile.workspace = true
 tokio = { workspace = true, features = ["test-util"] }

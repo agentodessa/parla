@@ -75,6 +75,9 @@ fn client(current: &semver::Version, allow_http: bool) -> reqwest::Client {
         HeaderValue::from_str(&format!("Parla/{current}")).expect("version user agent"),
     );
     reqwest::Client::builder()
+        // PRIVACY.md names every header sent: no `Accept-Encoding`.
+        .no_brotli()
+        .no_gzip()
         .default_headers(headers)
         .connect_timeout(Duration::from_secs(30))
         .read_timeout(Duration::from_secs(60))

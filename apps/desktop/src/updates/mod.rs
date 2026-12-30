@@ -146,6 +146,9 @@ impl UpdateChecker {
             headers.insert(USER_AGENT, v);
         }
         let http = reqwest::Client::builder()
+            // PRIVACY.md names every header sent: no `Accept-Encoding`.
+            .no_brotli()
+            .no_gzip()
             .default_headers(headers)
             .timeout(Duration::from_secs(10))
             .build()

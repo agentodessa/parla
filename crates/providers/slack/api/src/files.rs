@@ -170,7 +170,7 @@ impl WebClient {
         let mut creds = true;
         for _ in 0..=MAX_REDIRECTS {
             let mut req = self
-                .http
+                .files
                 .get(url.clone())
                 .timeout(DOWNLOAD_TIMEOUT)
                 .header(USER_AGENT, &self.cfg.user_agent);
