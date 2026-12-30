@@ -490,6 +490,8 @@ pub struct RootView {
     saved_panes: Option<crate::split::saved::SavedPanes>,
     /// The pane divider under the held button.
     divider_press: Option<split_view::DividerPress>,
+    /// The screens and threads told which workspace their header names.
+    named_views: Vec<gpui::EntityId>,
     /// What each leaf of `tree` shows.
     panes: HashMap<PaneId, Entity<PaneView>>,
     /// Every workspace session; the view shows the one of its window.
@@ -706,6 +708,7 @@ impl RootView {
             tree,
             saved_panes: None,
             divider_press: None,
+            named_views: Vec::new(),
             workspaces: workspaces.clone(),
             window_id: window.window_handle().window_id(),
             sidebars: HashMap::new(),
@@ -768,6 +771,10 @@ impl RootView {
             lock_focus: None,
             _plugin_ui_sub: None,
         };
+        // Panes, their screens and threads, and the workspaces they are of all
+        // change with a notify of the window.
+        cx.observe_self(|this, cx| this.name_pane_views(cx))
+            .detach();
         // A plugin's `ui.open-panel` arrives on the UI thread through the
         // plugin UI entity; the root shows that panel in the right column.
         if let Some(handle) = cx.try_global::<crate::plugins::ui::PluginUiHandle>() {
@@ -815,6 +822,9 @@ impl RootView {
         // unique per workspace, so no other main window owns these pane holds.
         let id = this.window_id;
         cx.on_release(move |this, cx| {
+            for view in std::mem::take(&mut this.named_views) {
+                components::pane_workspace::set(view, None, cx);
+            }
             for pane in this.panes.values() {
                 pane.update(cx, |p, cx| p.release_all(cx));
             }
@@ -7642,6 +7652,7 @@ impl RootView {
                             .as_ref()
                             .is_some_and(|p| p.read_untracked(cx).two_marks());
                         actions.width = Some(width);
+                        actions.workspace = self.pane_workspace_name(id, cx);
                         actions.in_call = self.call_pill.is_some();
                         actions.canvas = chat.canvas.is_some();
                         actions.tab = if chat.files.is_some() {
@@ -9129,6 +9140,7 @@ fn header_actions(
         width: None,
         in_call: false,
         webinar: None,
+        workspace: None,
         titlebar: None,
         conversation: Some(std::rc::Rc::new(move |id, _, cx| {
             session.update(cx, |s, cx| {
